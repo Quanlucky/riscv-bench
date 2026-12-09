@@ -1,0 +1,53 @@
+# PicoRV32 处理器核描述清单（对齐 B 线核心元数据规范 & 毕设实验记录）
+name: picorv32
+display_name: "YosysHQ PicoRV32 (Single-Bus Multi-Cycle)"
+role: compact_reference
+
+upstream:
+  repo: "https://github.com/YosysHQ/picorv32"
+  commit: "ef203c2b0a3fb793280f5114941416c425c5b461"
+  commit_date: "2026-09-07"
+  license: "ISC"
+
+isa:
+  default: rv32i
+  supported:
+    - rv32i
+    - rv32im
+    - rv32ic
+    - rv32imc
+
+simulation:
+  backend: verilator
+  verilator_version: "5.020"
+  top_module: core_axi_top
+  filelist: cores/picorv32/filelist.f
+  adapter: cores/picorv32/picorv32_wrapper.sv
+  bus_protocol: dual_axi4_lite
+  native_bus: axi4_lite_single_port
+  reset_vector: "0x00000000"
+
+default_config:
+  config_name: "picorv32_rv32i_base"
+  ENABLE_MUL: 0
+  ENABLE_FAST_MUL: 0
+  ENABLE_DIV: 0
+  BARREL_SHIFTER: 0
+  ENABLE_REGS_DUALPORT: 1
+
+dse_parameters:
+  - name: ENABLE_MUL
+    options: [0, 1]
+  - name: ENABLE_FAST_MUL
+    options: [0, 1]
+  - name: ENABLE_DIV
+    options: [0, 1]
+  - name: BARREL_SHIFTER
+    options: [0, 1]
+  - name: ENABLE_REGS_DUALPORT
+    options: [0, 1]
+
+perf_counters:
+  instret: "u_picorv32.picorv32_core.count_instr[0] toggle"
+  stall: "u_picorv32.mem_valid && !u_picorv32.mem_ready"
+  flush: "none (non-pipelined)"

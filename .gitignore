@@ -1,0 +1,24 @@
+# Build & Simulation Artifacts
+build/
+results/*.log
+results/*.vcd
+results/*.fst
+results/*.csv
+results/*.json
+*.vvp
+*.vcd
+*.fst
+*.elf
+*.bin
+*.hex
+*.dis
+*.o
+*.a
+*.d
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

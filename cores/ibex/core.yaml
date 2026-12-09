@@ -1,0 +1,51 @@
+# lowRISC Ibex 处理器核描述清单（对齐 B 线核心元数据规范 & 毕设实验记录）
+name: ibex
+display_name: "lowRISC Ibex (2-stage Harvard In-Order)"
+role: primary_baseline
+
+upstream:
+  repo: "https://github.com/lowRISC/ibex"
+  commit: "743aa1ac58a274d569e91814fc1b53e54ff804dd"
+  commit_date: "2026-12-02"
+  license: "Apache-2.0"
+
+isa:
+  default: rv32i
+  supported:
+    - rv32i
+    - rv32im
+    - rv32ic
+    - rv32imc
+
+simulation:
+  backend: verilator
+  verilator_version: "5.020"
+  top_module: core_axi_top
+  filelist: cores/ibex/filelist.f
+  adapter: cores/ibex/ibex_wrapper.sv
+  bus_protocol: dual_axi4_lite
+  native_bus: obi_dual_port
+  reset_vector: "0x00000080"
+
+default_config:
+  config_name: "ibex_rv32i_base"
+  RV32M: "RV32MNone"
+  WritebackStage: 0
+  BranchPredictor: 0
+  BranchTargetALU: 0
+  ICache: 0
+
+dse_parameters:
+  - name: RV32M
+    options: ["RV32MNone", "RV32MSlow", "RV32MFast", "RV32MSingleCycle"]
+  - name: WritebackStage
+    options: [0, 1]
+  - name: BranchPredictor
+    options: [0, 1]
+  - name: BranchTargetALU
+    options: [0, 1]
+
+perf_counters:
+  instret: "u_ibex.u_ibex_core.perf_instr_ret_wb"
+  stall: "perf_iside_wait || perf_dside_wait || perf_mul_wait || perf_div_wait"
+  flush: "perf_tbranch || perf_jump"

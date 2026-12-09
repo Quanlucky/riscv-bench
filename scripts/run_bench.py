@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""
+riscv-bench 多核自动评测与结构化报表导出脚本 (scripts/run_bench.py)
+
+功能：
+  1. 批量编译并运行指定处理器核 x 基准程序矩阵（每核只编译一次 Verilator，秒级跑完全套）；
+  2. 严格对齐 B 线 6 态 status 枚举（PASS / FAIL_WRONG_RESULT / FAIL_COMPILE /
+     FAIL_SIM_ERROR / TIMEOUT / SKIP_INCOMPATIBLE）；
+  3. 导出 results/results.json（结构化元数据 + 全字段指标）与 results/summary.csv；
+  4. 终端打印双核/多核并排对比表（含退休指令数一致性核验与 Ibex 相对提速比）。
+"""
+import argparse
+import csv
+import datetime
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+DEFAULT_CORES = ["ibex", "picorv32"]
+DEFAULT_BENCHES = [
+    ("smoke", "sanity"),
+    ("matmul", "microbench"),
+    ("crc32", "microbench"),
+    ("fir", "microbench"),
+    ("bsearch", "microbench"),
+    ("qsort", "microbench"),
+    ("mem_stream", "microbench"),
+]
+
+SUITE_MAP = {name: suite for name, suite in DEFAULT_BENCHES}
+
+METRIC_RE = re.compile(r"^\[METRIC\]\s+(.*)$", re.MULTILINE)
+
+
+def parse_core_yaml(core: str) -> dict:
+    """轻量零依赖解析 cores/<core>/core.yaml 中的关键字段。"""
+    yaml_path = ROOT_DIR / "cores" / core / "core.yaml"
+    info = {
+        "name": core,
+        "commit": "unknown",
+        "config_name": f"{core}_default",
+        "supported_isa": ["rv32i"],
+    }
+    if not yaml_path.exists():
+        return info
+
+    text = yaml_path.read_text(encoding="utf-8")
+    m_commit = re.search(r'^\s*commit:\s*"?([0-9a-fA-F]+)"?', text, re.MULTILINE)
+    if m_commit:
+        info["commit"] = m_commit.group(1)
+
+    m_cfg = re.search(r'^\s*config_name:\s*"?([^"\n#]+)"?', text, re.MULTILINE)
+    if m_cfg:
+        info["config_name"] = m_cfg.group(1).strip()
+
+    # 解析 supported: 列表
+    m_sup = re.search(r"^\s*supported:\s*\n((?:\s+-\s+\S+\s*\n?)+)", text, re.MULTILINE)
+    if m_sup:
+        isas = re.findall(r"-\s+([A-Za-z0-9_]+)", m_sup.group(1))
+        if isas:
+            info["supported_isa"] = isas
+    return info
+
+
+def parse_metric_line(stdout_text: str) -> dict:
+    """解析 tb_top.cpp 输出的 [METRIC] k=v 行。"""
+    m = METRIC_RE.search(stdout_text)
+    if not m:
+        return {}
+    kv = {}
+    for token in m.group(1).split():
+        if "=" in token:
+            k, v = token.split("=", 1)
+            kv[k] = v
+    return kv
+
+
+def map_sim_status(returncode: int, metric: dict) -> str:
+    """将仿真进程退出码映射为 B 线统一 6 态 status 枚举。"""
+    raw = metric.get("status", "")
+    if returncode == 0 and raw == "PASS":
+        return "PASS"
+    if returncode == 1 or raw == "FAIL_EXIT":
+        return "FAIL_WRONG_RESULT"
+    if returncode in (2, 3) or raw in ("BUS_ERR", "UNEXPECTED_TRAP"):
+        return "FAIL_SIM_ERROR"
+    if returncode == 4 or raw == "TIMEOUT":
+        return "TIMEOUT"
+    return "FAIL_SIM_ERROR"
+
+
+def run_cmd(cmd: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        cwd=str(ROOT_DIR),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+def get_tool_version(cmd: list[str]) -> str:
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        first = (res.stdout or "").strip().splitlines()
+        return first[0] if first else "unknown"
+    except Exception:
+        return "unknown"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run multi-core riscv-bench suite and export JSON/CSV.")
+    parser.add_argument(
+        "--cores",
+        default=",".join(DEFAULT_CORES),
+        help="Comma-separated core names (default: ibex,picorv32)",
+    )
+    parser.add_argument(
+        "--benches",
+        default=",".join(name for name, _ in DEFAULT_BENCHES),
+        help="Comma-separated benchmark names",
+    )
+    parser.add_argument("--isa", default="rv32i", help="RISC-V -march value (default: rv32i)")
+    parser.add_argument("--opt", default="-O2", help="GCC optimization flag (default: -O2)")
+    parser.add_argument("--freq-mhz", type=float, default=100.0, help="Assumed frequency in MHz (default: 100.0)")
+    parser.add_argument("--max-cycles", type=int, default=5000000, help="Timeout cycle limit (default: 5000000)")
+    parser.add_argument("--vcd", action="store_true", help="Dump VCD waveform for each run")
+    parser.add_argument("--out-dir", default="results", help="Output directory (default: results)")
+    args = parser.parse_args()
+
+    cores = [c.strip() for c in re.split(r"[,\s]+", args.cores) if c.strip()]
+    benches = [b.strip() for b in re.split(r"[,\s]+", args.benches) if b.strip()]
+    out_dir = ROOT_DIR / args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    core_meta = {c: parse_core_yaml(c) for c in cores}
+
+    # 1. 预编译各基准程序（所有核共享同一份 firmware.hex）
+    bench_ok = {}
+    bench_meta = {}
+    opt_clean = args.opt.replace("-", "")
+    for b in benches:
+        res = run_cmd([
+            "make", "--no-print-directory", "build-bench",
+            f"BENCH={b}", f"MARCH={args.isa}", f"OPT={args.opt}",
+        ])
+        bench_dir = ROOT_DIR / "build" / "bench" / f"{b}_{args.isa}_{opt_clean}"
+        hex_path = bench_dir / "firmware.hex"
+        size_path = bench_dir / "size.txt"
+        if res.returncode != 0 or not hex_path.exists():
+            bench_ok[b] = False
+            print(f"[ERROR] Failed to compile benchmark '{b}':\n{res.stdout}", file=sys.stderr)
+        else:
+            bench_ok[b] = True
+            code_bytes = 0
+            if size_path.exists():
+                lines = size_path.read_text(encoding="utf-8").strip().splitlines()
+                if len(lines) >= 2:
+                    code_bytes = int(lines[1].split()[0])
+            bench_meta[b] = {"hex": hex_path, "code_bytes": code_bytes}
+
+    # 2. 预编译各待测核 Verilator 仿真器（每核仅编译一次）
+    core_ok = {}
+    for c in cores:
+        if args.isa not in core_meta[c]["supported_isa"]:
+            core_ok[c] = "SKIP"
+            continue
+        res = run_cmd(["make", "--no-print-directory", "build-core", f"CORE={c}"])
+        sim_bin = ROOT_DIR / "build" / f"sim_{c}" / "Vsoc_top"
+        if res.returncode != 0 or not sim_bin.exists():
+            core_ok[c] = False
+            print(f"[ERROR] Failed to build simulator for core '{c}':\n{res.stdout}", file=sys.stderr)
+        else:
+            core_ok[c] = True
+
+    # 3. 执行 (core x bench) 评测矩阵
+    records = []
+    any_failed = False
+
+    for c in cores:
+        meta = core_meta[c]
+        sim_bin = ROOT_DIR / "build" / f"sim_{c}" / "Vsoc_top"
+        for b in benches:
+            suite = SUITE_MAP.get(b, "custom")
+            base_rec = {
+                "core": c,
+                "core_config": meta["config_name"],
+                "core_commit": meta["commit"],
+                "isa": args.isa,
+                "opt": args.opt,
+                "test": b,
+                "suite": suite,
+                "status": "FAIL_COMPILE",
+                "exit_code": -1,
+                "cycles": 0,
+                "instret": 0,
+                "cpi": 0.0,
+                "ipc": 0.0,
+                "code_size_bytes": bench_meta.get(b, {}).get("code_bytes", 0),
+                "freq_mhz": args.freq_mhz,
+                "exec_time_us": 0.0,
+                "stall_cycles": 0,
+                "flush_events": 0,
+                "bus_wait_cycles": 0,
+                "i_reads": 0,
+                "d_reads": 0,
+                "d_writes": 0,
+            }
+
+            if core_ok[c] == "SKIP":
+                base_rec["status"] = "SKIP_INCOMPATIBLE"
+                records.append(base_rec)
+                continue
+
+            if not core_ok[c] or not bench_ok[b]:
+                base_rec["status"] = "FAIL_COMPILE"
+                any_failed = True
+                records.append(base_rec)
+                continue
+
+            sim_cmd = [
+                str(sim_bin),
+                f"+CORE={c}",
+                f"+BENCH={b}",
+                f"+HEX={bench_meta[b]['hex']}",
+                f"+CODE_BYTES={bench_meta[b]['code_bytes']}",
+                f"+FREQ_MHZ={args.freq_mhz}",
+                f"+MAX_CYCLES={args.max_cycles}",
+            ]
+            if args.vcd:
+                sim_cmd.append(f"+VCD={out_dir / f'{c}_{b}.vcd'}")
+
+            sim_res = run_cmd(sim_cmd)
+            log_file = out_dir / f"{c}_{b}.log"
+            log_file.write_text(sim_res.stdout, encoding="utf-8")
+
+            metric = parse_metric_line(sim_res.stdout)
+            status = map_sim_status(sim_res.returncode, metric)
+            if status != "PASS":
+                any_failed = True
+
+            cycles = int(metric.get("cycles", 0))
+            instret = int(metric.get("instret", 0))
+            cpi = round(cycles / instret, 4) if instret > 0 else 0.0
+            ipc = round(instret / cycles, 4) if cycles > 0 else 0.0
+            exec_us = round(cycles / args.freq_mhz, 4) if args.freq_mhz > 0 else 0.0
+
+            base_rec.update({
+                "status": status,
+                "exit_code": int(metric.get("exit", sim_res.returncode)),
+                "cycles": cycles,
+                "instret": instret,
+                "cpi": cpi,
+                "ipc": ipc,
+                "code_size_bytes": int(metric.get("code_bytes", base_rec["code_size_bytes"])),
+                "exec_time_us": exec_us,
+                "stall_cycles": int(metric.get("stall", 0)),
+                "flush_events": int(metric.get("flush", 0)),
+                "bus_wait_cycles": int(metric.get("bus_wait", 0)),
+                "i_reads": int(metric.get("i_rd", 0)),
+                "d_reads": int(metric.get("d_rd", 0)),
+                "d_writes": int(metric.get("d_wr", 0)),
+            })
+            records.append(base_rec)
+
+    # 4. 导出 results.json
+    json_payload = {
+        "schema_version": "1.0",
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "environment": {
+            "isa": args.isa,
+            "opt": args.opt,
+            "freq_mhz": args.freq_mhz,
+            "gcc": get_tool_version(["riscv64-unknown-elf-gcc", "--version"]),
+            "verilator": get_tool_version(["verilator", "--version"]),
+        },
+        "cores": core_meta,
+        "records": records,
+    }
+    json_path = out_dir / "results.json"
+    json_path.write_text(json.dumps(json_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # 5. 导出 summary.csv
+    csv_fields = [
+        "core", "core_config", "core_commit", "isa", "opt", "test", "suite",
+        "status", "exit_code", "cycles", "instret", "cpi", "ipc",
+        "code_size_bytes", "freq_mhz", "exec_time_us",
+        "stall_cycles", "flush_events", "bus_wait_cycles",
+        "i_reads", "d_reads", "d_writes",
+    ]
+    csv_path = out_dir / "summary.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=csv_fields)
+        writer.writeheader()
+        for r in records:
+            writer.writerow(r)
+
+    # 6. 终端打印直观汇总对比表
+    print(f"\n==================== RISCV-BENCH REPORT ({args.isa} {args.opt} @ {args.freq_mhz:.0f} MHz) ====================")
+    header = (
+        f"{'Core':<10} {'Test':<11} {'Suite':<10} {'Status':<8} "
+        f"{'Cycles':>9} {'Instret':>9} {'CPI':>6} {'CodeB':>6} "
+        f"{'Exec(us)':>9} {'Stall':>8} {'Flush':>7} {'BusW':>5}"
+    )
+    print(header)
+    print("-" * len(header))
+    for r in records:
+        print(
+            f"{r['core']:<10} {r['test']:<11} {r['suite']:<10} {r['status']:<8} "
+            f"{r['cycles']:>9d} {r['instret']:>9d} {r['cpi']:>6.3f} {r['code_size_bytes']:>6d} "
+            f"{r['exec_time_us']:>9.2f} {r['stall_cycles']:>8d} {r['flush_events']:>7d} {r['bus_wait_cycles']:>5d}"
+        )
+
+    # 若同时跑了 ibex 和 picorv32，额外打印同台提速比与退休指令一致性检查
+    by_key = {(r["core"], r["test"]): r for r in records}
+    if "ibex" in cores and "picorv32" in cores:
+        print("\n-------------------- Ibex vs PicoRV32 Head-to-Head --------------------")
+        print(f"{'Test':<11} {'Instret(Eq?)':>14} {'Pico Cycles':>12} {'Ibex Cycles':>12} {'Pico CPI':>9} {'Ibex CPI':>9} {'Speedup':>9}")
+        speedups = []
+        for b in benches:
+            rp = by_key.get(("picorv32", b))
+            ri = by_key.get(("ibex", b))
+            if rp and ri and rp["status"] == "PASS" and ri["status"] == "PASS" and ri["cycles"] > 0:
+                sp = rp["cycles"] / ri["cycles"]
+                speedups.append(sp)
+                eq_tag = "OK" if rp["instret"] == ri["instret"] else f"DIFF({rp['instret']}/{ri['instret']})"
+                inst_col = f"{ri['instret']} ({eq_tag})"
+                print(
+                    f"{b:<11} {inst_col:>14} "
+                    f"{rp['cycles']:>12d} {ri['cycles']:>12d} "
+                    f"{rp['cpi']:>9.3f} {ri['cpi']:>9.3f} {sp:>8.2f}x"
+                )
+        if speedups:
+            geomean = math.exp(sum(math.log(x) for x in speedups) / len(speedups))
+            print(f"Geometric Mean Speedup (Ibex / PicoRV32 over {len(speedups)} tests): {geomean:.2f}x")
+
+    print(f"\nSaved: {json_path.relative_to(ROOT_DIR)}  &  {csv_path.relative_to(ROOT_DIR)}")
+    return 1 if any_failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
