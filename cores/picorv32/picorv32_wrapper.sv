@@ -6,12 +6,45 @@
 // =============================================================================
 `timescale 1 ns / 1 ps
 
+// 根据 Makefile 传入的 MARCH 自动匹配硬件扩展宏（也支持通过 CORE_DEFINES 手动覆写做 DSE）
+`ifndef PICORV32_ENABLE_MUL
+  `ifdef CORE_ISA_M
+    `define PICORV32_ENABLE_MUL 1'b1
+  `else
+    `define PICORV32_ENABLE_MUL 1'b0
+  `endif
+`endif
+`ifndef PICORV32_ENABLE_FAST_MUL
+  `define PICORV32_ENABLE_FAST_MUL 1'b0
+`endif
+`ifndef PICORV32_ENABLE_DIV
+  `ifdef CORE_ISA_M
+    `define PICORV32_ENABLE_DIV 1'b1
+  `else
+    `define PICORV32_ENABLE_DIV 1'b0
+  `endif
+`endif
+`ifndef PICORV32_BARREL_SHIFTER
+  `define PICORV32_BARREL_SHIFTER 1'b0
+`endif
+`ifndef PICORV32_COMPRESSED_ISA
+  `ifdef CORE_ISA_C
+    `define PICORV32_COMPRESSED_ISA 1'b1
+  `else
+    `define PICORV32_COMPRESSED_ISA 1'b0
+  `endif
+`endif
+`ifndef PICORV32_ENABLE_REGS_DUALPORT
+  `define PICORV32_ENABLE_REGS_DUALPORT 1'b1
+`endif
+
 module core_axi_top #(
-    parameter bit ENABLE_MUL           = 1'b0, // 0=RV32I 基线，1=开启硬件乘法 (RV32M)
-    parameter bit ENABLE_FAST_MUL      = 1'b0,
-    parameter bit ENABLE_DIV           = 1'b0,
-    parameter bit BARREL_SHIFTER       = 1'b0,
-    parameter bit ENABLE_REGS_DUALPORT = 1'b1
+    parameter bit ENABLE_MUL           = `PICORV32_ENABLE_MUL,           // 随 MARCH 自动切换 0 / 1 (RV32M)
+    parameter bit ENABLE_FAST_MUL      = `PICORV32_ENABLE_FAST_MUL,
+    parameter bit ENABLE_DIV           = `PICORV32_ENABLE_DIV,           // 随 MARCH 自动切换 0 / 1 (RV32M)
+    parameter bit BARREL_SHIFTER       = `PICORV32_BARREL_SHIFTER,
+    parameter bit COMPRESSED_ISA       = `PICORV32_COMPRESSED_ISA,       // 随 MARCH 自动切换 0 / 1 (RV32C)
+    parameter bit ENABLE_REGS_DUALPORT = `PICORV32_ENABLE_REGS_DUALPORT
 ) (
     input  logic        clk,
     input  logic        resetn,
@@ -66,7 +99,7 @@ module core_axi_top #(
         .ENABLE_REGS_16_31   (1),
         .ENABLE_REGS_DUALPORT(ENABLE_REGS_DUALPORT),
         .BARREL_SHIFTER      (BARREL_SHIFTER),
-        .COMPRESSED_ISA      (0),
+        .COMPRESSED_ISA      (COMPRESSED_ISA),
         .CATCH_MISALIGN      (1),
         .CATCH_ILLINSN       (1),
         .ENABLE_PCPI         (0),

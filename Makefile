@@ -16,17 +16,28 @@ OPT        ?= -O2
 FREQ_MHZ   ?= 100
 MAX_CYCLES ?= 5000000
 VCD        ?= 0
+CONFIG_TAG ?= $(MARCH)
+CORE_DEFINES ?=
+
+# 自动按 MARCH 推导硬件扩展宏（仅解析 _ 前的标准单字母扩展，避免误匹配 _zicsr 等后缀）
+ISA_BASE    := $(firstword $(subst _, ,$(MARCH)))
+ISA_EXTS    := $(patsubst rv32%,%,$(ISA_BASE))
+ISA_DEFINES := $(if $(findstring m,$(ISA_EXTS)),+define+CORE_ISA_M) \
+               $(if $(findstring c,$(ISA_EXTS)),+define+CORE_ISA_C)
 
 CROSS      ?= riscv64-unknown-elf-
 CC          = $(CROSS)gcc
+AR          = $(CROSS)ar
 OBJCOPY     = $(CROSS)objcopy
 OBJDUMP     = $(CROSS)objdump
 SIZE        = $(CROSS)size
 VERILATOR  ?= verilator
 
 BUILD_DIR   = build
+COMMON_DIR  = $(BUILD_DIR)/common/$(MARCH)_$(subst -,,$(OPT))
+LIBMEM      = $(COMMON_DIR)/libmem.a
 BENCH_DIR   = $(BUILD_DIR)/bench/$(BENCH)_$(MARCH)_$(subst -,,$(OPT))
-SIM_OBJ_DIR = $(BUILD_DIR)/sim_$(CORE)
+SIM_OBJ_DIR = $(BUILD_DIR)/sim_$(CORE)_$(CONFIG_TAG)
 SIM_BIN     = $(SIM_OBJ_DIR)/Vsoc_top
 
 CFLAGS      = -march=$(MARCH) -mabi=$(MABI) $(OPT) -g -Wall -Wextra \
@@ -45,30 +56,49 @@ VERILATOR_FLAGS = --cc --exe --build -j 0 --trace --timing --timescale 1ns/1ps \
 
 PLATFORM_RTL = platform/rtl/axi_ram_mmio.sv platform/rtl/soc_top.sv
 CORE_FILELIST = cores/$(CORE)/filelist.f
+CORE_RTL = $(shell awk '!/^[[:space:]]*(#|$$|[-+])/' $(CORE_FILELIST) 2>/dev/null)
+SIM_FLAGS_FILE = $(SIM_OBJ_DIR)/.build_flags
+SIM_FLAGS_STR  = $(strip $(ISA_DEFINES) $(CORE_DEFINES))
+
+# 仅在编译/运行目标下比对宏指纹：内容未变则不触碰时间戳，内容变化则自动触发重编
+ifneq ($(filter all build-core run,$(or $(MAKECMDGOALS),all)),)
+_SYNC_SIM_FLAGS := $(shell mkdir -p $(SIM_OBJ_DIR); printf '%s\n' '$(SIM_FLAGS_STR)' | cmp -s - $(SIM_FLAGS_FILE) 2>/dev/null || printf '%s\n' '$(SIM_FLAGS_STR)' > $(SIM_FLAGS_FILE))
+endif
 
 .PHONY: all build-core build-bench run compare report clean
 
 all: run
 
-# 1. 编译待测核 Verilator 仿真器（每核只需编译一次，换基准免重编译！）
+# 1. 编译待测核 Verilator 仿真器（每核/配置只需编译一次；若 ISA_DEFINES / CORE_DEFINES 变化则自动重编）
 build-core: $(SIM_BIN)
 
-$(SIM_BIN): $(CORE_FILELIST) $(PLATFORM_RTL) platform/sim/tb_top.cpp
+$(SIM_BIN): $(CORE_FILELIST) $(CORE_RTL) $(PLATFORM_RTL) platform/sim/tb_top.cpp $(SIM_FLAGS_FILE)
 	@mkdir -p $(BUILD_DIR)
 	$(VERILATOR) $(VERILATOR_FLAGS) \
+		$(ISA_DEFINES) $(CORE_DEFINES) \
 		--Mdir $(SIM_OBJ_DIR) \
 		-f $(CORE_FILELIST) \
 		$(PLATFORM_RTL) \
 		$(CURDIR)/platform/sim/tb_top.cpp
+	@touch $@
 
 # 2. 编译裸机基准（所有核共享同一份 ELF / HEX！）
-build-bench: $(BENCH_DIR)/firmware.hex $(BENCH_DIR)/firmware.dis
+build-bench: $(BENCH_DIR)/firmware.hex $(BENCH_DIR)/firmware.dis $(BENCH_DIR)/size.txt
 
-$(BENCH_DIR)/firmware.elf: bench/common/start.S bench/common/linker.ld bench/common/mmio.h bench/$(BENCH)/main.c
+$(COMMON_DIR)/memops.o: bench/common/memops.c
+	@mkdir -p $(COMMON_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(LIBMEM): $(COMMON_DIR)/memops.o
+	$(AR) rcs $@ $<
+
+$(BENCH_DIR)/firmware.elf: bench/common/start.S bench/common/linker.ld bench/common/mmio.h bench/$(BENCH)/main.c $(LIBMEM)
 	@mkdir -p $(BENCH_DIR)
-	$(CC) $(CFLAGS) $(LDFLAGS) bench/common/start.S bench/$(BENCH)/main.c $(LIBGCC) -o $@
-	$(SIZE) $@ > $(BENCH_DIR)/size.txt
-	@cat $(BENCH_DIR)/size.txt
+	$(CC) $(CFLAGS) $(LDFLAGS) bench/common/start.S bench/$(BENCH)/main.c $(LIBMEM) $(LIBGCC) -o $@
+
+$(BENCH_DIR)/size.txt: $(BENCH_DIR)/firmware.elf
+	$(SIZE) $< > $@
+	@cat $@
 
 $(BENCH_DIR)/firmware.dis: $(BENCH_DIR)/firmware.elf
 	$(OBJDUMP) -d -S $< > $@
@@ -92,12 +122,12 @@ run: build-core build-bench
 		+CODE_BYTES=$$CODE_BYTES \
 		+FREQ_MHZ=$(FREQ_MHZ) \
 		+MAX_CYCLES=$(MAX_CYCLES) \
-		$$VCD_ARG | tee results/$(CORE)_$(BENCH).log"
+		$$VCD_ARG 2>&1 | tee results/$(CORE)_$(BENCH).log"
 
 # 4. 一键多核同台对比（便于本地复测与 B 线 CI 自动汇总）
 compare:
-	@for c in $(CORES); do \
-		$(MAKE) --no-print-directory run CORE=$$c BENCH=$(BENCH) OPT=$(OPT) MARCH=$(MARCH) FREQ_MHZ=$(FREQ_MHZ) VCD=$(VCD); \
+	@set -e; for c in $(CORES); do \
+		$(MAKE) --no-print-directory run CORE=$$c BENCH=$(BENCH) OPT=$(OPT) MARCH=$(MARCH) CONFIG_TAG=$(CONFIG_TAG) CORE_DEFINES="$(CORE_DEFINES)" FREQ_MHZ=$(FREQ_MHZ) MAX_CYCLES=$(MAX_CYCLES) VCD=$(VCD); \
 	done
 	@echo ""
 	@echo "================ MULTI-CORE COMPARISON ($(BENCH), $(MARCH) $(OPT)) ================"
@@ -107,7 +137,8 @@ compare:
 report:
 	python3 scripts/run_bench.py \
 		--cores="$(CORES)" \
-		--isa=$(MARCH) --opt=$(OPT) --freq-mhz=$(FREQ_MHZ) --max-cycles=$(MAX_CYCLES) \
+		--isa=$(MARCH) --opt=$(OPT) --config-tag=$(CONFIG_TAG) --core-defines="$(CORE_DEFINES)" \
+		--freq-mhz=$(FREQ_MHZ) --max-cycles=$(MAX_CYCLES) \
 		$(if $(filter 1,$(VCD)),--vcd,)
 
 clean:

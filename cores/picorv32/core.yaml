@@ -33,6 +33,7 @@ default_config:
   ENABLE_FAST_MUL: 0
   ENABLE_DIV: 0
   BARREL_SHIFTER: 0
+  COMPRESSED_ISA: 0
   ENABLE_REGS_DUALPORT: 1
 
 dse_parameters:
@@ -43,6 +44,8 @@ dse_parameters:
   - name: ENABLE_DIV
     options: [0, 1]
   - name: BARREL_SHIFTER
+    options: [0, 1]
+  - name: COMPRESSED_ISA
     options: [0, 1]
   - name: ENABLE_REGS_DUALPORT
     options: [0, 1]

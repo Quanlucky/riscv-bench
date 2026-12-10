@@ -107,11 +107,17 @@ make run CORE=picorv32 BENCH=matmul
 # 3. 仅跑单核全量基准（例如 B 线先单独验 Ibex）
 python3 scripts/run_bench.py --cores ibex
 
-# 4. 切换优化等级或导出 VCD 波形（输出到 results/<core>_<bench>.vcd）
+# 4. 切换指令集扩展（自动联动双核硬件参数，按 build/sim_<core>_<tag> 隔离缓存）
+make report MARCH=rv32im                                  # 自动开启硬件 M 乘除扩展
+make compare BENCH=smoke  MARCH=rv32ic                    # 自动开启 16 位 C 压缩指令
+make compare BENCH=matmul MARCH=rv32imc                   # M + C 组合
+make report CORES=ibex CONFIG_TAG=rv32i_bp1 CORE_DEFINES="+define+IBEX_BRANCH_PRED=1"
+
+# 5. 切换优化等级或导出 VCD 波形（输出到 results/<core>_<bench>.vcd）
 make run CORE=ibex BENCH=bsearch OPT=-O0
 make run CORE=ibex BENCH=bsearch VCD=1
 
-# 5. 清理全部构建与结果文件
+# 6. 清理全部构建与结果文件
 make clean
 ```
 
@@ -123,14 +129,14 @@ make clean
 
 | 测试项 (`test`) | 类别 | 代码体积 (B) | 退休指令 (`instret`) | PicoRV32 周期 / CPI | Ibex 周期 / CPI | Ibex 瓶颈 (`stall` / `flush`) | Ibex 相对提速 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `smoke` | sanity | 996 | 987 | 5,345 / `5.415` | 1,625 / `1.646` | 461 / 177 | **3.29×** |
+| `smoke` | sanity | 1220 | 1,345 | 7,136 / `5.306` | 2,206 / `1.640` | 578 / 283 | **3.23×** |
 | `matmul` | microbench | 845 | 56,769 | 277,260 / `4.884` | 77,845 / `1.371` | 10,673 / 10,403 | **3.56×** |
 | `crc32` | microbench | 781 | 11,513 | 54,481 / `4.732` | 15,112 / `1.313` | 2,167 / 1,432 | **3.61×** |
 | `fir` | microbench | 756 | 120,717 | 592,419 / `4.907` | 166,914 / `1.383` | 23,178 / 23,019 | **3.55×** |
 | `bsearch` | microbench | 748 | 47,316 | 242,291 / `5.121` | 66,821 / `1.412` | 11,303 / 8,202 | **3.63×** |
 | `qsort` | microbench | 822 | 13,196 | 73,307 / `5.555` | 21,119 / `1.600` | 5,670 / 2,253 | **3.47×** |
 | `mem_stream` | microbench | 700 | 14,397 | 73,959 / `5.137` | 21,576 / `1.499` | 4,773 / 2,406 | **3.43×** |
-| **几何平均** | — | — | **7/7 严格一致** | — | — | `bus_wait = 0` | **3.50×** |
+| **几何平均** | — | — | **7/7 严格一致** | — | — | `bus_wait = 0` | **3.49×** |
 
 ### 初步微架构观察（可直接支撑后续分析与调参）
 - **`crc32`** 呈现最低 Ibex CPI（`1.313`），以纯 ALU 移位与异或运算为主，访存密度低；

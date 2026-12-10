@@ -16,8 +16,9 @@ results/*.json
 *.a
 *.d
 
-# Editor / OS
+# Editor / OS / Local AI Context
 .vscode/
+GEMINI.md
 .DS_Store
 Thumbs.db
 __pycache__/

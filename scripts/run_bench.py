@@ -45,26 +45,65 @@ def parse_core_yaml(core: str) -> dict:
         "name": core,
         "commit": "unknown",
         "config_name": f"{core}_default",
+        "default_isa": "rv32i",
         "supported_isa": ["rv32i"],
     }
     if not yaml_path.exists():
         return info
 
     text = yaml_path.read_text(encoding="utf-8")
-    m_commit = re.search(r'^\s*commit:\s*"?([0-9a-fA-F]+)"?', text, re.MULTILINE)
+    m_commit = re.search(r'^[ \t]*commit:[ \t]*"?([0-9a-fA-F]+)"?', text, re.MULTILINE)
     if m_commit:
         info["commit"] = m_commit.group(1)
 
-    m_cfg = re.search(r'^\s*config_name:\s*"?([^"\n#]+)"?', text, re.MULTILINE)
+    m_cfg = re.search(r'^[ \t]*config_name:[ \t]*"?([^"\r\n#]+)"?', text, re.MULTILINE)
     if m_cfg:
         info["config_name"] = m_cfg.group(1).strip()
 
-    # 解析 supported: 列表
-    m_sup = re.search(r"^\s*supported:\s*\n((?:\s+-\s+\S+\s*\n?)+)", text, re.MULTILINE)
-    if m_sup:
-        isas = re.findall(r"-\s+([A-Za-z0-9_]+)", m_sup.group(1))
-        if isas:
-            info["supported_isa"] = isas
+    # 解析 isa: 块下的 default 与 supported 列表（兼容 LF / CRLF 与行尾注释）
+    lines = text.splitlines()
+    in_isa_block = False
+    isa_indent = 0
+    in_supported = False
+    sup_indent = 0
+    isas: list[str] = []
+    for raw_line in lines:
+        line_no_comment = raw_line.split("#", 1)[0].rstrip()
+        if not line_no_comment.strip():
+            continue
+        indent = len(line_no_comment) - len(line_no_comment.lstrip(" "))
+        stripped = line_no_comment.strip()
+
+        if re.match(r"^isa:\s*$", stripped):
+            in_isa_block = True
+            isa_indent = indent
+            in_supported = False
+            continue
+
+        if in_isa_block and indent <= isa_indent:
+            in_isa_block = False
+            in_supported = False
+
+        if in_isa_block:
+            m_def = re.match(r'^default:\s*"?([A-Za-z0-9_]+)"?$', stripped)
+            if m_def:
+                info["default_isa"] = m_def.group(1)
+                in_supported = False
+                continue
+            if re.match(r"^supported:\s*$", stripped):
+                in_supported = True
+                sup_indent = indent
+                continue
+            if in_supported:
+                if indent > sup_indent and stripped.startswith("-"):
+                    item = stripped[1:].strip().strip('"').strip("'")
+                    if item:
+                        isas.append(item)
+                else:
+                    in_supported = False
+
+    if isas:
+        info["supported_isa"] = isas
     return info
 
 
@@ -84,13 +123,16 @@ def parse_metric_line(stdout_text: str) -> dict:
 def map_sim_status(returncode: int, metric: dict) -> str:
     """将仿真进程退出码映射为 B 线统一 6 态 status 枚举。"""
     raw = metric.get("status", "")
+    # 若未输出 [METRIC] 摘要行，说明仿真器启动/运行异常，不能误判为程序算错结果
+    if not raw:
+        return "FAIL_SIM_ERROR"
     if returncode == 0 and raw == "PASS":
         return "PASS"
-    if returncode == 1 or raw == "FAIL_EXIT":
+    if raw == "FAIL_EXIT":
         return "FAIL_WRONG_RESULT"
-    if returncode in (2, 3) or raw in ("BUS_ERR", "UNEXPECTED_TRAP"):
+    if raw in ("BUS_ERR", "UNEXPECTED_TRAP") or returncode in (2, 3):
         return "FAIL_SIM_ERROR"
-    if returncode == 4 or raw == "TIMEOUT":
+    if raw == "TIMEOUT" or returncode == 4:
         return "TIMEOUT"
     return "FAIL_SIM_ERROR"
 
@@ -114,6 +156,13 @@ def get_tool_version(cmd: list[str]) -> str:
         return "unknown"
 
 
+def format_path(p: Path) -> str:
+    try:
+        return str(p.relative_to(ROOT_DIR))
+    except ValueError:
+        return str(p)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run multi-core riscv-bench suite and export JSON/CSV.")
     parser.add_argument(
@@ -128,6 +177,8 @@ def main() -> int:
     )
     parser.add_argument("--isa", default="rv32i", help="RISC-V -march value (default: rv32i)")
     parser.add_argument("--opt", default="-O2", help="GCC optimization flag (default: -O2)")
+    parser.add_argument("--config-tag", default="", help="Optional simulator config tag (default: same as --isa)")
+    parser.add_argument("--core-defines", default="", help="Extra Verilator +define+ flags for DSE sweeps")
     parser.add_argument("--freq-mhz", type=float, default=100.0, help="Assumed frequency in MHz (default: 100.0)")
     parser.add_argument("--max-cycles", type=int, default=5000000, help="Timeout cycle limit (default: 5000000)")
     parser.add_argument("--vcd", action="store_true", help="Dump VCD waveform for each run")
@@ -136,16 +187,21 @@ def main() -> int:
 
     cores = [c.strip() for c in re.split(r"[,\s]+", args.cores) if c.strip()]
     benches = [b.strip() for b in re.split(r"[,\s]+", args.benches) if b.strip()]
+    config_tag = args.config_tag.strip() or args.isa
     out_dir = ROOT_DIR / args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
     core_meta = {c: parse_core_yaml(c) for c in cores}
 
-    # 1. 预编译各基准程序（所有核共享同一份 firmware.hex）
+    # 1. 预编译各基准程序（所有核共享同一份 firmware.hex；若全部核均不兼容则跳过编译）
+    any_compatible_core = any(args.isa in core_meta[c]["supported_isa"] for c in cores)
     bench_ok = {}
     bench_meta = {}
     opt_clean = args.opt.replace("-", "")
     for b in benches:
+        if not any_compatible_core:
+            bench_ok[b] = False
+            continue
         res = run_cmd([
             "make", "--no-print-directory", "build-bench",
             f"BENCH={b}", f"MARCH={args.isa}", f"OPT={args.opt}",
@@ -165,14 +221,20 @@ def main() -> int:
                     code_bytes = int(lines[1].split()[0])
             bench_meta[b] = {"hex": hex_path, "code_bytes": code_bytes}
 
-    # 2. 预编译各待测核 Verilator 仿真器（每核仅编译一次）
+    # 2. 预编译各待测核 Verilator 仿真器（按 CORE + CONFIG_TAG 隔离缓存，自动匹配 MARCH 硬件扩展）
     core_ok = {}
     for c in cores:
         if args.isa not in core_meta[c]["supported_isa"]:
             core_ok[c] = "SKIP"
             continue
-        res = run_cmd(["make", "--no-print-directory", "build-core", f"CORE={c}"])
-        sim_bin = ROOT_DIR / "build" / f"sim_{c}" / "Vsoc_top"
+        build_cmd = [
+            "make", "--no-print-directory", "build-core",
+            f"CORE={c}", f"MARCH={args.isa}", f"CONFIG_TAG={config_tag}",
+        ]
+        if args.core_defines.strip():
+            build_cmd.append(f"CORE_DEFINES={args.core_defines.strip()}")
+        res = run_cmd(build_cmd)
+        sim_bin = ROOT_DIR / "build" / f"sim_{c}_{config_tag}" / "Vsoc_top"
         if res.returncode != 0 or not sim_bin.exists():
             core_ok[c] = False
             print(f"[ERROR] Failed to build simulator for core '{c}':\n{res.stdout}", file=sys.stderr)
@@ -185,12 +247,17 @@ def main() -> int:
 
     for c in cores:
         meta = core_meta[c]
-        sim_bin = ROOT_DIR / "build" / f"sim_{c}" / "Vsoc_top"
+        sim_bin = ROOT_DIR / "build" / f"sim_{c}_{config_tag}" / "Vsoc_top"
+        effective_cfg = (
+            meta["config_name"]
+            if (args.isa == meta["default_isa"] and config_tag == args.isa and not args.core_defines.strip())
+            else f"{c}_{config_tag}"
+        )
         for b in benches:
             suite = SUITE_MAP.get(b, "custom")
             base_rec = {
                 "core": c,
-                "core_config": meta["config_name"],
+                "core_config": effective_cfg,
                 "core_commit": meta["commit"],
                 "isa": args.isa,
                 "opt": args.opt,
@@ -270,6 +337,7 @@ def main() -> int:
             records.append(base_rec)
 
     # 4. 导出 results.json
+    cross_prefix = os.environ.get("CROSS", "riscv64-unknown-elf-")
     json_payload = {
         "schema_version": "1.0",
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -277,7 +345,7 @@ def main() -> int:
             "isa": args.isa,
             "opt": args.opt,
             "freq_mhz": args.freq_mhz,
-            "gcc": get_tool_version(["riscv64-unknown-elf-gcc", "--version"]),
+            "gcc": get_tool_version([f"{cross_prefix}gcc", "--version"]),
             "verilator": get_tool_version(["verilator", "--version"]),
         },
         "cores": core_meta,
@@ -340,7 +408,7 @@ def main() -> int:
             geomean = math.exp(sum(math.log(x) for x in speedups) / len(speedups))
             print(f"Geometric Mean Speedup (Ibex / PicoRV32 over {len(speedups)} tests): {geomean:.2f}x")
 
-    print(f"\nSaved: {json_path.relative_to(ROOT_DIR)}  &  {csv_path.relative_to(ROOT_DIR)}")
+    print(f"\nSaved: {format_path(json_path)}  &  {format_path(csv_path)}")
     return 1 if any_failed else 0
 
 

@@ -8,11 +8,29 @@
 // =============================================================================
 `timescale 1 ns / 1 ps
 
+// 根据 Makefile 传入的 MARCH 自动匹配硬件扩展宏（也支持通过 CORE_DEFINES 手动覆写做 DSE）
+`ifndef IBEX_RV32M
+  `ifdef CORE_ISA_M
+    `define IBEX_RV32M ibex_pkg::RV32MFast
+  `else
+    `define IBEX_RV32M ibex_pkg::RV32MNone
+  `endif
+`endif
+`ifndef IBEX_BRANCH_TARGET
+  `define IBEX_BRANCH_TARGET 1'b0
+`endif
+`ifndef IBEX_WRITEBACK_STAGE
+  `define IBEX_WRITEBACK_STAGE 1'b0
+`endif
+`ifndef IBEX_BRANCH_PRED
+  `define IBEX_BRANCH_PRED 1'b0
+`endif
+
 module core_axi_top #(
-    parameter ibex_pkg::rv32m_e RV32M           = ibex_pkg::RV32MNone, // 默认 RV32I 基线，可切 RV32MFast/SingleCycle 做设计空间探索
-    parameter bit               BRANCH_TARGET   = 1'b0,
-    parameter bit               WRITEBACK_STAGE = 1'b0,                // 0=2 级流水线，1=3 级流水线
-    parameter bit               BRANCH_PRED     = 1'b0                 // 0=关分支预测，1=开静态分支预测
+    parameter ibex_pkg::rv32m_e RV32M           = `IBEX_RV32M,          // 随 MARCH 自动切换 RV32MNone / RV32MFast
+    parameter bit               BRANCH_TARGET   = `IBEX_BRANCH_TARGET,
+    parameter bit               WRITEBACK_STAGE = `IBEX_WRITEBACK_STAGE, // 0=2 级流水线，1=3 级流水线
+    parameter bit               BRANCH_PRED     = `IBEX_BRANCH_PRED      // 0=关分支预测，1=开静态分支预测
 ) (
     input  logic        clk,
     input  logic        resetn,
@@ -230,7 +248,15 @@ module core_axi_top #(
         .trvk_revbm_addr_shadow_o ()
     );
 
-    assign trap = double_fault;
+    // 锁存 double_fault_seen_o 单拍脉冲，使 trap 语义与 PicoRV32 一致（触发后保持拉高直到复位）
+    logic trap_q;
+    always_ff @(posedge clk) begin
+        if (!resetn)
+            trap_q <= 1'b0;
+        else if (double_fault)
+            trap_q <= 1'b1;
+    end
+    assign trap = trap_q || double_fault;
 
     // =========================================================================
     // 4. 精准引出 Ibex 原生退休指令、流水线停顿与分支冲刷脉冲（零改动上游 RTL）

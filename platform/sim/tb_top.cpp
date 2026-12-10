@@ -44,10 +44,19 @@ int main(int argc, char** argv) {
 
     const std::string core_name   = get_plusarg_str(argc, argv, "+CORE=",       "unknown");
     const std::string bench_name  = get_plusarg_str(argc, argv, "+BENCH=",      "unknown");
+    const std::string hex_path    = get_plusarg_str(argc, argv, "+HEX=",        "firmware.hex");
     const std::string vcd_path    = get_plusarg_str(argc, argv, "+VCD=",        "");
     const uint64_t    max_cycles  = get_plusarg_u64(argc, argv, "+MAX_CYCLES=", 5000000ULL);
     const uint64_t    code_bytes  = get_plusarg_u64(argc, argv, "+CODE_BYTES=", 0ULL);
     const double      freq_mhz    = get_plusarg_dbl(argc, argv, "+FREQ_MHZ=",   100.0);
+
+    // 启动仿真前校验固件文件存在且可读，避免 $readmemh 告警后静默执行全零内存
+    if (FILE* f = std::fopen(hex_path.c_str(), "r")) {
+        std::fclose(f);
+    } else {
+        std::fprintf(stderr, "[ERROR] Firmware hex file not found or unreadable: %s\n", hex_path.c_str());
+        return 5;
+    }
 
     auto* top = new Vsoc_top;
     VerilatedVcdC* tfp = nullptr;
@@ -116,13 +125,13 @@ int main(int argc, char** argv) {
 
         if (top->exit_seen) {
             exit_code = static_cast<int32_t>(top->exit_code);
+            if (exit_code != 0) {
+                status_str = "FAIL_EXIT";
+                ret_status = 1;
+            }
             // 多走 2 拍让最后一笔写回执 B 通道完全落定，波形更整洁
             ++post_exit_drain;
             if (post_exit_drain >= 2) {
-                if (exit_code != 0) {
-                    status_str = "FAIL_EXIT";
-                    ret_status = 1;
-                }
                 break;
             }
         } else if (top->trap) {
@@ -149,7 +158,7 @@ int main(int argc, char** argv) {
 
     // 3. 统一输出可读报告 + 机器可解析结构化摘要行（直接满足毕设与 B 线统计）
     const double cpi     = (instret > 0) ? (static_cast<double>(cycles) / static_cast<double>(instret)) : 0.0;
-    const double exec_us = static_cast<double>(cycles) / freq_mhz; // cycles / (MHz) = us
+    const double exec_us = (freq_mhz > 0.0) ? (static_cast<double>(cycles) / freq_mhz) : 0.0; // cycles / (MHz) = us
 
     std::printf("\n==================== BENCHMARK SUMMARY ====================\n");
     std::printf("Core        : %s\n", core_name.c_str());
