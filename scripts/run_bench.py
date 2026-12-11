@@ -31,6 +31,7 @@ DEFAULT_BENCHES = [
     ("bsearch", "microbench"),
     ("qsort", "microbench"),
     ("mem_stream", "microbench"),
+    ("coremark", "coremark"),
 ]
 
 SUITE_MAP = {name: suite for name, suite in DEFAULT_BENCHES}
@@ -288,6 +289,8 @@ def main() -> int:
                 "roi_stall_cycles": 0,
                 "roi_flush_events": 0,
                 "roi_bus_wait_cycles": 0,
+                "log_file": "",
+                "run_mode": "baremetal_full",
             }
 
             if core_ok[c] == "SKIP":
@@ -334,6 +337,14 @@ def main() -> int:
             roi_cpi = round(roi_cycles / roi_instret, 4) if roi_instret > 0 else 0.0
             roi_exec_us = round(roi_cycles / args.freq_mhz, 4) if args.freq_mhz > 0 else 0.0
 
+            if b == "coremark":
+                cm_iters = os.environ.get("COREMARK_ITERS", "1")
+                run_mode = f"sim_regression_iter{cm_iters}_not_official_coremark"
+            elif roi_used:
+                run_mode = "baremetal_roi"
+            else:
+                run_mode = "baremetal_full"
+
             base_rec.update({
                 "status": status,
                 "exit_code": int(metric.get("exit", sim_res.returncode)),
@@ -357,20 +368,48 @@ def main() -> int:
                 "roi_stall_cycles": int(metric.get("roi_stall", 0)),
                 "roi_flush_events": int(metric.get("roi_flush", 0)),
                 "roi_bus_wait_cycles": int(metric.get("roi_bus_wait", 0)),
+                "log_file": format_path(log_file),
+                "run_mode": run_mode,
             })
             records.append(base_rec)
 
-    # 4. 导出 results.json
+    # 4. 导出 results.json（包含完整编译参数、存储模型、计时起止规则与各测试日志路径，便于 B 线 CI 复跑）
     cross_prefix = os.environ.get("CROSS", "riscv64-unknown-elf-")
     json_payload = {
         "schema_version": "1.0",
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "environment": {
             "isa": args.isa,
+            "mabi": "ilp32",
             "opt": args.opt,
+            "config_tag": config_tag,
+            "core_defines": args.core_defines.strip(),
             "freq_mhz": args.freq_mhz,
+            "max_cycles": args.max_cycles,
+            "cflags": (
+                f"-march={args.isa} -mabi=ilp32 {args.opt} -g -Wall -Wextra "
+                "-ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns"
+            ),
+            "ldflags": "-T bench/common/linker.ld -nostdlib -Wl,--no-warn-rwx-segments",
             "gcc": get_tool_version([f"{cross_prefix}gcc", "--version"]),
             "verilator": get_tool_version(["verilator", "--version"]),
+            "memory": {
+                "type": "onchip_dual_port_sram",
+                "size_kb": 256,
+                "base_addr": "0x00000000",
+                "end_addr": "0x0003ffff",
+                "stack_top": "0x00040000",
+                "bus_protocol": "dual_axi4_lite",
+                "latency_cycles": 1,
+                "icache": False,
+                "dcache": False,
+            },
+            "timing": {
+                "counter": "verilator_tb_top_unified_cycle_counter",
+                "full_window_rule": "resetn_deassert_to_mmio_exit_0x10000000_plus_2_drain_cycles",
+                "roi_window_rule": "mmio_timer_0x10000008_write_nonzero_start_to_write_zero_stop",
+                "notes": "No mcycle CSR dependency; identical firmware.hex executed on all cores. CoreMark uses short iterations for fast regression/architecture comparison only (not an official EEMBC >=10s score).",
+            },
         },
         "cores": core_meta,
         "records": records,
@@ -387,6 +426,7 @@ def main() -> int:
         "i_reads", "d_reads", "d_writes",
         "roi_used", "roi_cycles", "roi_instret", "roi_cpi",
         "roi_exec_time_us", "roi_stall_cycles", "roi_flush_events", "roi_bus_wait_cycles",
+        "log_file", "run_mode",
     ]
     csv_path = out_dir / "summary.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as f:

@@ -39,7 +39,8 @@ riscv-bench/
 │   ├── fir/                     # 微测试 3：16 阶定点 FIR 滤波（DSP 滑动窗口 + 乘加）
 │   ├── bsearch/                 # 微测试 4：512 次二分查找（纯 xorshift32，分支冲刷 flush 专项）
 │   ├── qsort/                   # 微测试 5：128 元素递归快速排序（函数调用栈帧 + 访存分支综合）
-│   └── mem_stream/              # 微测试 6：1024 步指针追逐 + 搬运累加（Load-Use 停顿与双总线专项）
+│   ├── mem_stream/              # 微测试 6：1024 步指针追逐 + 搬运累加（Load-Use 停顿与双总线专项）
+│   └── coremark/                # 综合基准：EEMBC CoreMark（官方核心零改动 + MEM_STATIC + ROI 计时，短期迭代回归）
 ├── scripts/
 │   └── run_bench.py             # 自动跑分矩阵脚本，导出 results/results.json 与 results/summary.csv
 ├── results/                     # 自动生成的日志、JSON/CSV 报表与按需 VCD 波形（.gitignore 已排除）
@@ -83,7 +84,7 @@ riscv-bench/
 - **插件化多文件测试接入**：`Makefile` 自动扫描 `bench/<BENCH>/*.c` 并加载可选的 `bench/<BENCH>/bench.mk`（可在其中通过 `BENCH_SRCS += ...`、`BENCH_HDRS += ...`、`BENCH_CFLAGS += ...` 追加外部测试集公共源码与编译宏），接入 CoreMark / Embench-IoT 等多文件套件时无需改动主 `Makefile` 与硬件底座。
 - **统一 6 态 `status`**：`PASS` / `FAIL_WRONG_RESULT` / `FAIL_COMPILE` / `FAIL_SIM_ERROR` / `TIMEOUT` / `SKIP_INCOMPATIBLE`。
 - **导出字段**（`results/results.json` & `results/summary.csv`）：
-  `core`、`core_config`、`core_commit`、`isa`、`opt`、`test`、`suite`、`status`、`exit_code`、`cycles`、`instret`、`cpi`、`ipc`、`code_size_bytes`、`freq_mhz`、`exec_time_us`、`stall_cycles`、`flush_events`、`bus_wait_cycles`、`i_reads`、`d_reads`、`d_writes`（以及可选 ROI 区间字段 `roi_used`、`roi_cycles`、`roi_instret`、`roi_cpi`、`roi_exec_time_us`、`roi_stall_cycles`、`roi_flush_events`、`roi_bus_wait_cycles`）。
+  `results.json` 的 `environment` 显式记录完整编译参数（`cflags`/`ldflags`/`gcc`/`verilator`）、存储模型（256 KB 双口 SRAM、1 拍延迟、无 Cache）与统一计时起止规则；每条 `records` 包含 `core`、`core_config`、`core_commit`、`isa`、`opt`、`test`、`suite`、`status`、`exit_code`、`cycles`、`instret`、`cpi`、`ipc`、`code_size_bytes`、`freq_mhz`、`exec_time_us`、`stall_cycles`、`flush_events`、`bus_wait_cycles`、`i_reads`、`d_reads`、`d_writes`、可选 ROI 区间指标 `roi_*`、`log_file` 路径及 `run_mode` 标识。
 
 ---
 
@@ -125,9 +126,9 @@ make clean
 
 ---
 
-## 5. 全量 7 项裸机实测对比结果（`rv32i -O2`，`@ 100 MHz`）
+## 5. 全量 8 项裸机实测对比结果（`rv32i -O2`，`@ 100 MHz`）
 
-两颗核运行**完全相同的 `firmware.hex`**，7 项基准（1 项冒烟 + 6 项自编微基准）全部 **PASS**，退休指令数与写访存次数 100% 严格一致，`bus_wait` 均为 `0`：
+两颗核运行**完全相同的 `firmware.hex`**，8 项基准（1 项冒烟 + 6 项自编微基准 + CoreMark）全部 **PASS**，退休指令数与写访存次数 100% 严格一致，`bus_wait` 均为 `0`：
 
 | 测试项 (`test`) | 类别 | 代码体积 (B) | 退休指令 (`instret`) | PicoRV32 周期 / CPI | Ibex 周期 / CPI | Ibex 瓶颈 (`stall` / `flush`) | Ibex 相对提速 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -138,7 +139,10 @@ make clean
 | `bsearch` | microbench | 748 | 47,316 | 242,291 / `5.121` | 66,821 / `1.412` | 11,303 / 8,202 | **3.63×** |
 | `qsort` | microbench | 822 | 13,196 | 73,307 / `5.555` | 21,119 / `1.600` | 5,670 / 2,253 | **3.47×** |
 | `mem_stream` | microbench | 700 | 14,397 | 73,959 / `5.137` | 21,576 / `1.499` | 4,773 / 2,406 | **3.43×** |
-| **几何平均** | — | — | **7/7 严格一致** | — | — | `bus_wait = 0` | **3.49×** |
+| `coremark` | coremark | 12208 | 767,356 | 3,959,515 / `5.160` | 1,124,017 / `1.465` | 201,787 / 154,874 | **3.52×** |
+| **几何平均** | — | — | **8/8 严格一致** | — | — | `bus_wait = 0` | **3.50×** |
+
+> **CoreMark 合规标注**：当前 RTL 仿真中 `coremark` 采用 `ITERATIONS=1`、`MEM_METHOD=MEM_STATIC`、`PERFORMANCE_RUN=1` 短期回归模式，并通过底座 `0x1000_0008` 统计纯算法 ROI 区间（Ibex `1,093,374` 拍 / PicoRV32 `3,847,322` 拍，双核 ROI 指令数均为 `746,583`，提速 **3.52×**）。该短期迭代模式仅用于快速功能回归与同条件跨核微架构对比，**不作为 EEMBC 官方 ≥10 秒运行规则下的正式认证发布分数**。
 
 ### 初步微架构观察（可直接支撑后续分析与调参）
 - **`crc32`** 呈现最低 Ibex CPI（`1.313`），以纯 ALU 移位与异或运算为主，访存密度低；
