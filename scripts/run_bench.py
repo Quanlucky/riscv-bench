@@ -206,7 +206,8 @@ def main() -> int:
             "make", "--no-print-directory", "build-bench",
             f"BENCH={b}", f"MARCH={args.isa}", f"OPT={args.opt}",
         ])
-        bench_dir = ROOT_DIR / "build" / "bench" / f"{b}_{args.isa}_{opt_clean}"
+        bench_id = b.replace("/", "_")
+        bench_dir = ROOT_DIR / "build" / "bench" / f"{bench_id}_{args.isa}_{opt_clean}"
         hex_path = bench_dir / "firmware.hex"
         size_path = bench_dir / "size.txt"
         if res.returncode != 0 or not hex_path.exists():
@@ -254,6 +255,7 @@ def main() -> int:
             else f"{c}_{config_tag}"
         )
         for b in benches:
+            bench_id = b.replace("/", "_")
             suite = SUITE_MAP.get(b, "custom")
             base_rec = {
                 "core": c,
@@ -278,6 +280,14 @@ def main() -> int:
                 "i_reads": 0,
                 "d_reads": 0,
                 "d_writes": 0,
+                "roi_used": False,
+                "roi_cycles": 0,
+                "roi_instret": 0,
+                "roi_cpi": 0.0,
+                "roi_exec_time_us": 0.0,
+                "roi_stall_cycles": 0,
+                "roi_flush_events": 0,
+                "roi_bus_wait_cycles": 0,
             }
 
             if core_ok[c] == "SKIP":
@@ -301,10 +311,10 @@ def main() -> int:
                 f"+MAX_CYCLES={args.max_cycles}",
             ]
             if args.vcd:
-                sim_cmd.append(f"+VCD={out_dir / f'{c}_{b}.vcd'}")
+                sim_cmd.append(f"+VCD={out_dir / f'{c}_{bench_id}.vcd'}")
 
             sim_res = run_cmd(sim_cmd)
-            log_file = out_dir / f"{c}_{b}.log"
+            log_file = out_dir / f"{c}_{bench_id}.log"
             log_file.write_text(sim_res.stdout, encoding="utf-8")
 
             metric = parse_metric_line(sim_res.stdout)
@@ -317,6 +327,12 @@ def main() -> int:
             cpi = round(cycles / instret, 4) if instret > 0 else 0.0
             ipc = round(instret / cycles, 4) if cycles > 0 else 0.0
             exec_us = round(cycles / args.freq_mhz, 4) if args.freq_mhz > 0 else 0.0
+
+            roi_used = int(metric.get("roi_used", 0)) != 0
+            roi_cycles = int(metric.get("roi_cycles", 0))
+            roi_instret = int(metric.get("roi_instret", 0))
+            roi_cpi = round(roi_cycles / roi_instret, 4) if roi_instret > 0 else 0.0
+            roi_exec_us = round(roi_cycles / args.freq_mhz, 4) if args.freq_mhz > 0 else 0.0
 
             base_rec.update({
                 "status": status,
@@ -333,6 +349,14 @@ def main() -> int:
                 "i_reads": int(metric.get("i_rd", 0)),
                 "d_reads": int(metric.get("d_rd", 0)),
                 "d_writes": int(metric.get("d_wr", 0)),
+                "roi_used": roi_used,
+                "roi_cycles": roi_cycles,
+                "roi_instret": roi_instret,
+                "roi_cpi": roi_cpi,
+                "roi_exec_time_us": roi_exec_us,
+                "roi_stall_cycles": int(metric.get("roi_stall", 0)),
+                "roi_flush_events": int(metric.get("roi_flush", 0)),
+                "roi_bus_wait_cycles": int(metric.get("roi_bus_wait", 0)),
             })
             records.append(base_rec)
 
@@ -361,6 +385,8 @@ def main() -> int:
         "code_size_bytes", "freq_mhz", "exec_time_us",
         "stall_cycles", "flush_events", "bus_wait_cycles",
         "i_reads", "d_reads", "d_writes",
+        "roi_used", "roi_cycles", "roi_instret", "roi_cpi",
+        "roi_exec_time_us", "roi_stall_cycles", "roi_flush_events", "roi_bus_wait_cycles",
     ]
     csv_path = out_dir / "summary.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as f:
@@ -407,6 +433,18 @@ def main() -> int:
         if speedups:
             geomean = math.exp(sum(math.log(x) for x in speedups) / len(speedups))
             print(f"Geometric Mean Speedup (Ibex / PicoRV32 over {len(speedups)} tests): {geomean:.2f}x")
+
+    # 若本次测试中有基准启用了 0x1000_0008 ROI 计时触发口，额外打印纯核心区指标摘要
+    roi_recs = [r for r in records if r["roi_used"]]
+    if roi_recs:
+        print("\n-------------------- ROI Window Summary (0x1000_0008 Triggered) --------------------")
+        print(f"{'Core':<10} {'Test':<16} {'ROI Cycles':>11} {'ROI Instret':>11} {'ROI CPI':>8} {'ROI(us)':>10} {'Stall':>8} {'Flush':>7} {'BusW':>5}")
+        for r in roi_recs:
+            print(
+                f"{r['core']:<10} {r['test']:<16} {r['roi_cycles']:>11d} {r['roi_instret']:>11d} "
+                f"{r['roi_cpi']:>8.3f} {r['roi_exec_time_us']:>10.2f} "
+                f"{r['roi_stall_cycles']:>8d} {r['roi_flush_events']:>7d} {r['roi_bus_wait_cycles']:>5d}"
+            )
 
     print(f"\nSaved: {format_path(json_path)}  &  {format_path(csv_path)}")
     return 1 if any_failed else 0

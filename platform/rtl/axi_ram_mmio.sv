@@ -6,6 +6,7 @@
 //   - 0x0000_0000 ~ 0x0003_FFFF : 256 KB 双端口 SRAM (65536 x 32-bit)
 //   - 0x1000_0004 (写)          : 虚拟串口 TX（写低 8 位立即打印到终端）
 //   - 0x1000_0000 (写)          : 程序退出码登记（exit_seen=1, exit_code=wdata）
+//   - 0x1000_0008 (写)          : 统一 ROI 计时触发口（写非 0 开启 roi_active，写 0 关闭）
 //   - 其他未映射地址            : 拉高 bus_err=1 并回 AXI SLVERR (2'b10)
 // =============================================================================
 `timescale 1 ns / 1 ps
@@ -56,6 +57,7 @@ module axi_ram_mmio #(
     // -------------------- 评测停机与错误状态 -----------------------------------------------
     output logic        exit_seen,
     output logic [31:0] exit_code,
+    output logic        roi_active,
     output logic        bus_err,
     output logic [31:0] bus_err_addr,
 
@@ -196,6 +198,7 @@ module axi_ram_mmio #(
             s_axi_d_bresp  <= 2'b00;
             exit_seen      <= 1'b0;
             exit_code      <= 32'h0000_0000;
+            roi_active     <= 1'b0;
             d_werr_pulse   <= 1'b0;
             d_werr_addr    <= 32'h0000_0000;
         end else begin
@@ -223,6 +226,9 @@ module axi_ram_mmio #(
                 end else if (eff_waddr == 32'h1000_0000 && |eff_wstrb) begin
                     exit_seen     <= 1'b1;
                     exit_code     <= eff_wdata;
+                    s_axi_d_bresp <= 2'b00;
+                end else if (eff_waddr == 32'h1000_0008 && |eff_wstrb) begin
+                    roi_active    <= (eff_wdata != 32'h0000_0000);
                     s_axi_d_bresp <= 2'b00;
                 end else begin
                     s_axi_d_bresp <= 2'b10; // SLVERR

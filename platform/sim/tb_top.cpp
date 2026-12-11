@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
     }
     top->resetn = 1;
 
-    // 2. 正式运行并采样统计 6 项指标
+    // 2. 正式运行并采样统计全程序指标 + 可选 ROI 核心区指标 (0x1000_0008 开关)
     uint64_t cycles       = 0;
     uint64_t instret      = 0;
     uint64_t stall_cycles = 0;
@@ -97,6 +97,13 @@ int main(int argc, char** argv) {
     uint64_t d_reads      = 0;
     uint64_t d_writes     = 0;
     uint64_t bus_waits    = 0;
+
+    bool     roi_seen     = false;
+    uint64_t roi_cycles   = 0;
+    uint64_t roi_instret  = 0;
+    uint64_t roi_stall    = 0;
+    uint64_t roi_flush    = 0;
+    uint64_t roi_bus_wait = 0;
 
     int         ret_status = 0;
     std::string status_str = "PASS";
@@ -114,6 +121,15 @@ int main(int argc, char** argv) {
         if (top->stat_d_read_fire)    ++d_reads;
         if (top->stat_d_write_fire)   ++d_writes;
         if (top->stat_bus_wait_cycle) ++bus_waits;
+
+        if (top->roi_active) {
+            roi_seen = true;
+            ++roi_cycles;
+            if (top->perf_instret_inc)    ++roi_instret;
+            if (top->perf_stall_inc)      ++roi_stall;
+            if (top->perf_flush_inc)      ++roi_flush;
+            if (top->stat_bus_wait_cycle) ++roi_bus_wait;
+        }
 
         if (top->bus_err) {
             status_str = "BUS_ERR";
@@ -157,8 +173,10 @@ int main(int argc, char** argv) {
     delete top;
 
     // 3. 统一输出可读报告 + 机器可解析结构化摘要行（直接满足毕设与 B 线统计）
-    const double cpi     = (instret > 0) ? (static_cast<double>(cycles) / static_cast<double>(instret)) : 0.0;
-    const double exec_us = (freq_mhz > 0.0) ? (static_cast<double>(cycles) / freq_mhz) : 0.0; // cycles / (MHz) = us
+    const double cpi         = (instret > 0) ? (static_cast<double>(cycles) / static_cast<double>(instret)) : 0.0;
+    const double exec_us     = (freq_mhz > 0.0) ? (static_cast<double>(cycles) / freq_mhz) : 0.0; // cycles / (MHz) = us
+    const double roi_cpi     = (roi_instret > 0) ? (static_cast<double>(roi_cycles) / static_cast<double>(roi_instret)) : 0.0;
+    const double roi_exec_us = (freq_mhz > 0.0) ? (static_cast<double>(roi_cycles) / freq_mhz) : 0.0;
 
     std::printf("\n==================== BENCHMARK SUMMARY ====================\n");
     std::printf("Core        : %s\n", core_name.c_str());
@@ -177,14 +195,28 @@ int main(int argc, char** argv) {
                 (unsigned long long)i_reads,
                 (unsigned long long)d_reads,
                 (unsigned long long)d_writes);
+    if (roi_seen) {
+        std::printf("ROI Window  : cycles=%llu, instret=%llu, cpi=%.3f, exec_us=%.3f, stall=%llu, flush=%llu, bus_wait=%llu\n",
+                    (unsigned long long)roi_cycles,
+                    (unsigned long long)roi_instret,
+                    roi_cpi,
+                    roi_exec_us,
+                    (unsigned long long)roi_stall,
+                    (unsigned long long)roi_flush,
+                    (unsigned long long)roi_bus_wait);
+    }
     std::printf("===========================================================\n");
-    std::printf("[METRIC] core=%s bench=%s status=%s exit=%d cycles=%llu instret=%llu cpi=%.4f code_bytes=%llu exec_us=%.4f stall=%llu flush=%llu bus_wait=%llu i_rd=%llu d_rd=%llu d_wr=%llu\n",
+    std::printf("[METRIC] core=%s bench=%s status=%s exit=%d cycles=%llu instret=%llu cpi=%.4f code_bytes=%llu exec_us=%.4f stall=%llu flush=%llu bus_wait=%llu i_rd=%llu d_rd=%llu d_wr=%llu roi_used=%d roi_cycles=%llu roi_instret=%llu roi_stall=%llu roi_flush=%llu roi_bus_wait=%llu\n",
                 core_name.c_str(), bench_name.c_str(), status_str.c_str(), exit_code,
                 (unsigned long long)cycles, (unsigned long long)instret, cpi,
                 (unsigned long long)code_bytes, exec_us,
                 (unsigned long long)stall_cycles, (unsigned long long)flush_events,
                 (unsigned long long)bus_waits, (unsigned long long)i_reads,
-                (unsigned long long)d_reads, (unsigned long long)d_writes);
+                (unsigned long long)d_reads, (unsigned long long)d_writes,
+                roi_seen ? 1 : 0,
+                (unsigned long long)roi_cycles, (unsigned long long)roi_instret,
+                (unsigned long long)roi_stall, (unsigned long long)roi_flush,
+                (unsigned long long)roi_bus_wait);
 
     return ret_status;
 }

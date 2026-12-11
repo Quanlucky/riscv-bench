@@ -3,9 +3,19 @@
 
 #include <stdint.h>
 
-/* 统一 MMIO 虚拟串口与退出地址（与 platform/rtl/axi_ram_mmio.sv 严格一致） */
-#define SIM_EXIT_ADDR 0x10000000UL
-#define SIM_UART_ADDR 0x10000004UL
+/* 统一 MMIO 虚拟串口、退出码与 ROI 计时触发地址（与 platform/rtl/axi_ram_mmio.sv 严格一致） */
+#define SIM_EXIT_ADDR  0x10000000UL
+#define SIM_UART_ADDR  0x10000004UL
+#define SIM_TIMER_ADDR 0x10000008UL
+
+/* 统一核心区（ROI）计时开关：供 CoreMark start/stop_time、Embench start/stop_trigger 直接调用 */
+static inline void sim_timer_start(void) {
+    *(volatile uint32_t *)SIM_TIMER_ADDR = 1U;
+}
+
+static inline void sim_timer_stop(void) {
+    *(volatile uint32_t *)SIM_TIMER_ADDR = 0U;
+}
 
 static inline void sim_putc(char c) {
     *(volatile uint32_t *)SIM_UART_ADDR = (uint32_t)(uint8_t)c;

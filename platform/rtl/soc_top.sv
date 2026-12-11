@@ -13,6 +13,7 @@ module soc_top (
     output logic        trap,
     output logic        exit_seen,
     output logic [31:0] exit_code,
+    output logic        roi_active,
     output logic        bus_err,
     output logic [31:0] bus_err_addr,
 
@@ -129,6 +130,7 @@ module soc_top (
 
         .exit_seen           (exit_seen),
         .exit_code           (exit_code),
+        .roi_active          (roi_active),
         .bus_err             (bus_err),
         .bus_err_addr        (bus_err_addr),
 

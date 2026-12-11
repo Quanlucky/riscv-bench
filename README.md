@@ -32,7 +32,7 @@ riscv-bench/
 │   └── sim/
 │       └── tb_top.cpp           # 通用 Verilator C++ 驱动（+HEX= 动态加载，输出 [METRIC]）
 ├── bench/                       # 统一裸机测试与自编微基准套件（所有核运行同一份 ELF/HEX）
-│   ├── common/                  # 公共启动汇编 start.S（0x00/0x80 双入口）、linker.ld、mmio.h、bin2hex.py
+│   ├── common/                  # 公共启动汇编 start.S（0x00/0x80 双入口）、linker.ld、mmio.h、memops.c、bin2hex.py
 │   ├── smoke/                   # 平台冒烟自检（.bss 清零 / 求和 / 插入排序 / 字节半字访存）
 │   ├── matmul/                  # 微测试 1：8x8 整数矩阵乘法（嵌套循环 MAC + 跨步访存）
 │   ├── crc32/                   # 微测试 2：IEEE 802.3 CRC32（按位分支版 + 半字节查表版双校验）
@@ -74,14 +74,16 @@ riscv-bench/
 | `0x0000_0000 ~ 0x0003_FFFF` | 256 KB 片上双口 SRAM | 存放 `.text` / `.rodata` / `.data` / `.bss` 与栈（`_stack_top = 0x0004_0000`） |
 | `0x1000_0004`（写） | 虚拟串口 TX | 写低 8 位立即实时输出字符到标准输出 |
 | `0x1000_0000`（写） | 程序退出码寄存器 | 写入 `main()` 返回值 `a0` 后锁存 `exit_seen=1`、`exit_code=wdata` 并正常结束仿真 |
+| `0x1000_0008`（写） | 统一 ROI 计时触发口 | 写非 0 开启核心区计时（`sim_timer_start()`），写 0 关闭（`sim_timer_stop()`），供 CoreMark/Embench 精确隔离初始化开销 |
 | 其他未映射地址 | 越界保护 | 拉高 `bus_err=1`、回 AXI `SLVERR`（`2'b10`）并以非零状态码报错终止 |
 
 ### 3.2 统一复位、状态码与报表 Schema
 
 - **统一复位**：`bench/common/start.S` 在 `0x0000_0000`（PicoRV32 / VexRiscv）和 `0x0000_0080`（Ibex `boot_addr_i=0`）各放 1 条 `j _reset_entry`，确保所有核执行完全相同的 `firmware.hex` 且退休指令数严格相等。
+- **插件化多文件测试接入**：`Makefile` 自动扫描 `bench/<BENCH>/*.c` 并加载可选的 `bench/<BENCH>/bench.mk`（可在其中通过 `BENCH_SRCS += ...`、`BENCH_HDRS += ...`、`BENCH_CFLAGS += ...` 追加外部测试集公共源码与编译宏），接入 CoreMark / Embench-IoT 等多文件套件时无需改动主 `Makefile` 与硬件底座。
 - **统一 6 态 `status`**：`PASS` / `FAIL_WRONG_RESULT` / `FAIL_COMPILE` / `FAIL_SIM_ERROR` / `TIMEOUT` / `SKIP_INCOMPATIBLE`。
 - **导出字段**（`results/results.json` & `results/summary.csv`）：
-  `core`、`core_config`、`core_commit`、`isa`、`opt`、`test`、`suite`、`status`、`exit_code`、`cycles`、`instret`、`cpi`、`ipc`、`code_size_bytes`、`freq_mhz`、`exec_time_us`、`stall_cycles`、`flush_events`、`bus_wait_cycles`、`i_reads`、`d_reads`、`d_writes`。
+  `core`、`core_config`、`core_commit`、`isa`、`opt`、`test`、`suite`、`status`、`exit_code`、`cycles`、`instret`、`cpi`、`ipc`、`code_size_bytes`、`freq_mhz`、`exec_time_us`、`stall_cycles`、`flush_events`、`bus_wait_cycles`、`i_reads`、`d_reads`、`d_writes`（以及可选 ROI 区间字段 `roi_used`、`roi_cycles`、`roi_instret`、`roi_cpi`、`roi_exec_time_us`、`roi_stall_cycles`、`roi_flush_events`、`roi_bus_wait_cycles`）。
 
 ---
 

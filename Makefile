@@ -36,9 +36,18 @@ VERILATOR  ?= verilator
 BUILD_DIR   = build
 COMMON_DIR  = $(BUILD_DIR)/common/$(MARCH)_$(subst -,,$(OPT))
 LIBMEM      = $(COMMON_DIR)/libmem.a
-BENCH_DIR   = $(BUILD_DIR)/bench/$(BENCH)_$(MARCH)_$(subst -,,$(OPT))
+BENCH_ID    = $(subst /,_,$(BENCH))
+BENCH_DIR   = $(BUILD_DIR)/bench/$(BENCH_ID)_$(MARCH)_$(subst -,,$(OPT))
 SIM_OBJ_DIR = $(BUILD_DIR)/sim_$(CORE)_$(CONFIG_TAG)
 SIM_BIN     = $(SIM_OBJ_DIR)/Vsoc_top
+
+# 支持单文件或多文件外部 C 测试集（如 CoreMark / Embench-IoT）：
+# 默认自动收集 bench/$(BENCH)/*.c，若存在 bench/$(BENCH)/bench.mk 可追加公共源码与宏定义
+BENCH_SRCS   = $(wildcard bench/$(BENCH)/*.c)
+BENCH_HDRS   = $(wildcard bench/$(BENCH)/*.h)
+BENCH_CFLAGS = -Ibench/$(BENCH)
+BENCH_MK     = $(wildcard bench/$(BENCH)/bench.mk)
+-include $(BENCH_MK)
 
 CFLAGS      = -march=$(MARCH) -mabi=$(MABI) $(OPT) -g -Wall -Wextra \
               -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
@@ -92,9 +101,10 @@ $(COMMON_DIR)/memops.o: bench/common/memops.c
 $(LIBMEM): $(COMMON_DIR)/memops.o
 	$(AR) rcs $@ $<
 
-$(BENCH_DIR)/firmware.elf: bench/common/start.S bench/common/linker.ld bench/common/mmio.h bench/$(BENCH)/main.c $(LIBMEM)
+$(BENCH_DIR)/firmware.elf: bench/common/start.S bench/common/linker.ld bench/common/mmio.h $(BENCH_SRCS) $(BENCH_HDRS) $(BENCH_MK) $(LIBMEM)
+	@test -n "$(strip $(BENCH_SRCS))" || { echo "[ERROR] No .c sources found for BENCH=$(BENCH) (expected bench/$(BENCH)/*.c or bench.mk)"; exit 1; }
 	@mkdir -p $(BENCH_DIR)
-	$(CC) $(CFLAGS) $(LDFLAGS) bench/common/start.S bench/$(BENCH)/main.c $(LIBMEM) $(LIBGCC) -o $@
+	$(CC) $(CFLAGS) $(BENCH_CFLAGS) $(LDFLAGS) bench/common/start.S $(BENCH_SRCS) $(LIBMEM) $(LIBGCC) -o $@
 
 $(BENCH_DIR)/size.txt: $(BENCH_DIR)/firmware.elf
 	$(SIZE) $< > $@
@@ -114,7 +124,7 @@ run: build-core build-bench
 	@mkdir -p results
 	@CODE_BYTES=$$(awk 'NR==2 {print $$1}' $(BENCH_DIR)/size.txt); \
 	VCD_ARG=""; \
-	if [ "$(VCD)" = "1" ]; then VCD_ARG="+VCD=results/$(CORE)_$(BENCH).vcd"; fi; \
+	if [ "$(VCD)" = "1" ]; then VCD_ARG="+VCD=results/$(CORE)_$(BENCH_ID).vcd"; fi; \
 	bash -o pipefail -c "$(SIM_BIN) \
 		+CORE=$(CORE) \
 		+BENCH=$(BENCH) \
@@ -122,7 +132,7 @@ run: build-core build-bench
 		+CODE_BYTES=$$CODE_BYTES \
 		+FREQ_MHZ=$(FREQ_MHZ) \
 		+MAX_CYCLES=$(MAX_CYCLES) \
-		$$VCD_ARG 2>&1 | tee results/$(CORE)_$(BENCH).log"
+		$$VCD_ARG 2>&1 | tee results/$(CORE)_$(BENCH_ID).log"
 
 # 4. 一键多核同台对比（便于本地复测与 B 线 CI 自动汇总）
 compare:
@@ -131,7 +141,7 @@ compare:
 	done
 	@echo ""
 	@echo "================ MULTI-CORE COMPARISON ($(BENCH), $(MARCH) $(OPT)) ================"
-	@grep -h '^\[METRIC\]' $(foreach c,$(CORES),results/$(c)_$(BENCH).log) || true
+	@grep -h '^\[METRIC\]' $(foreach c,$(CORES),results/$(c)_$(BENCH_ID).log) || true
 
 # 5. 一键运行全量 7 项基准并导出 results/results.json 与 results/summary.csv
 report:
