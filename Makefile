@@ -10,6 +10,7 @@
 CORE       ?= ibex
 CORES      ?= ibex picorv32
 BENCH      ?= smoke
+SUITE      ?= all
 MARCH      ?= rv32i
 MABI       ?= ilp32
 OPT        ?= -O2
@@ -36,6 +37,9 @@ VERILATOR  ?= verilator
 BUILD_DIR   = build
 COMMON_DIR  = $(BUILD_DIR)/common/$(MARCH)_$(subst -,,$(OPT))
 LIBMEM      = $(COMMON_DIR)/libmem.a
+LIBC_SRCS   = $(wildcard bench/common/libc/*.c)
+LIBC_HDRS   = $(wildcard bench/common/libc/*.h)
+LIBC_OBJS   = $(patsubst bench/common/libc/%.c,$(COMMON_DIR)/%.o,$(LIBC_SRCS))
 BENCH_ID    = $(subst /,_,$(BENCH))
 BENCH_DIR   = $(BUILD_DIR)/bench/$(BENCH_ID)_$(MARCH)_$(subst -,,$(OPT))
 SIM_OBJ_DIR = $(BUILD_DIR)/sim_$(CORE)_$(CONFIG_TAG)
@@ -51,7 +55,7 @@ BENCH_MK     = $(wildcard bench/$(BENCH)/bench.mk)
 
 CFLAGS      = -march=$(MARCH) -mabi=$(MABI) $(OPT) -g -Wall -Wextra \
               -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
-              -Ibench/common
+              -Ibench/common -Ibench/common/libc
 LDFLAGS     = -T bench/common/linker.ld -nostdlib -Wl,--no-warn-rwx-segments
 LIBGCC      = $(shell $(CC) -march=$(MARCH) -mabi=$(MABI) -print-libgcc-file-name)
 
@@ -94,14 +98,14 @@ $(SIM_BIN): $(CORE_FILELIST) $(CORE_RTL) $(PLATFORM_RTL) platform/sim/tb_top.cpp
 # 2. 编译裸机基准（所有核共享同一份 ELF / HEX！）
 build-bench: $(BENCH_DIR)/firmware.hex $(BENCH_DIR)/firmware.dis $(BENCH_DIR)/size.txt
 
-$(COMMON_DIR)/memops.o: bench/common/memops.c
+$(COMMON_DIR)/%.o: bench/common/libc/%.c $(LIBC_HDRS)
 	@mkdir -p $(COMMON_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(LIBMEM): $(COMMON_DIR)/memops.o
-	$(AR) rcs $@ $<
+$(LIBMEM): $(LIBC_OBJS)
+	$(AR) rcs $@ $^
 
-$(BENCH_DIR)/firmware.elf: bench/common/start.S bench/common/linker.ld bench/common/mmio.h $(BENCH_SRCS) $(BENCH_HDRS) $(BENCH_MK) $(LIBMEM)
+$(BENCH_DIR)/firmware.elf: bench/common/start.S bench/common/linker.ld bench/common/mmio.h $(LIBC_HDRS) $(BENCH_SRCS) $(BENCH_HDRS) $(BENCH_MK) $(LIBMEM)
 	@test -n "$(strip $(BENCH_SRCS))" || { echo "[ERROR] No .c sources found for BENCH=$(BENCH) (expected bench/$(BENCH)/*.c or bench.mk)"; exit 1; }
 	@mkdir -p $(BENCH_DIR)
 	$(CC) $(CFLAGS) $(BENCH_CFLAGS) $(LDFLAGS) bench/common/start.S $(BENCH_SRCS) $(LIBMEM) $(LIBGCC) -o $@
@@ -143,12 +147,15 @@ compare:
 	@echo "================ MULTI-CORE COMPARISON ($(BENCH), $(MARCH) $(OPT)) ================"
 	@grep -h '^\[METRIC\]' $(foreach c,$(CORES),results/$(c)_$(BENCH_ID).log) || true
 
-# 5. 一键运行全量 7 项基准并导出 results/results.json 与 results/summary.csv
+# 5. 一键批量评测并导出 results/results.json 与 results/summary.csv
+#    默认 SUITE=all（全量）；可按测试集点选，如 SUITE=embench / SUITE=coremark / SUITE=sanity,microbench,coremark
 report:
 	python3 scripts/run_bench.py \
 		--cores="$(CORES)" \
+		--suite="$(SUITE)" \
 		--isa=$(MARCH) --opt=$(OPT) --config-tag=$(CONFIG_TAG) --core-defines="$(CORE_DEFINES)" \
-		--freq-mhz=$(FREQ_MHZ) --max-cycles=$(MAX_CYCLES) \
+		--freq-mhz=$(FREQ_MHZ) \
+		$(if $(filter file default undefined,$(origin MAX_CYCLES)),,--max-cycles=$(MAX_CYCLES)) \
 		$(if $(filter 1,$(VCD)),--vcd,)
 
 clean:

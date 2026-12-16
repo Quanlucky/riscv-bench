@@ -23,15 +23,55 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 DEFAULT_CORES = ["ibex", "picorv32"]
+
+# 按“测试集名称（suite）”分组注册：新增测试集只需在此登记，无需按快慢分类
+SUITES = {
+    "sanity": [
+        "smoke",
+    ],
+    "microbench": [
+        "matmul",
+        "crc32",
+        "fir",
+        "bsearch",
+        "qsort",
+        "mem_stream",
+    ],
+    "coremark": [
+        "coremark",
+    ],
+    "embench": [
+        "embench/src/aha-mont64",
+        "embench/src/crc32",
+        "embench/src/edn",
+        "embench/src/huffbench",
+        "embench/src/matmult-int",
+        "embench/src/md5sum",
+        "embench/src/nettle-aes",
+        "embench/src/nettle-sha256",
+        "embench/src/nsichneu",
+        "embench/src/picojpeg",
+        "embench/src/qrduino",
+        "embench/src/sglib-combined",
+        "embench/src/slre",
+        "embench/src/tarfind",
+        "embench/src/ud",
+        "embench/src/xgboost",
+    ],
+}
+
+# 各测试集默认仿真周期上限（命令行显式指定 --max-cycles 时统一按命令行覆盖）
+SUITE_DEFAULT_MAX_CYCLES = {
+    "sanity": 5_000_000,
+    "microbench": 5_000_000,
+    "coremark": 20_000_000,
+    "embench": 500_000_000,
+}
+
 DEFAULT_BENCHES = [
-    ("smoke", "sanity"),
-    ("matmul", "microbench"),
-    ("crc32", "microbench"),
-    ("fir", "microbench"),
-    ("bsearch", "microbench"),
-    ("qsort", "microbench"),
-    ("mem_stream", "microbench"),
-    ("coremark", "coremark"),
+    (name, suite)
+    for suite, names in SUITES.items()
+    for name in names
 ]
 
 SUITE_MAP = {name: suite for name, suite in DEFAULT_BENCHES}
@@ -172,22 +212,60 @@ def main() -> int:
         help="Comma-separated core names (default: ibex,picorv32)",
     )
     parser.add_argument(
+        "--suite",
+        default="all",
+        help=(
+            "Benchmark suite(s) to run: 'all' or comma-separated names from "
+            f"{','.join(SUITES.keys())} (default: all)"
+        ),
+    )
+    parser.add_argument(
         "--benches",
-        default=",".join(name for name, _ in DEFAULT_BENCHES),
-        help="Comma-separated benchmark names",
+        default="",
+        help="Optional explicit comma-separated benchmark names (overrides --suite)",
     )
     parser.add_argument("--isa", default="rv32i", help="RISC-V -march value (default: rv32i)")
     parser.add_argument("--opt", default="-O2", help="GCC optimization flag (default: -O2)")
     parser.add_argument("--config-tag", default="", help="Optional simulator config tag (default: same as --isa)")
     parser.add_argument("--core-defines", default="", help="Extra Verilator +define+ flags for DSE sweeps")
     parser.add_argument("--freq-mhz", type=float, default=100.0, help="Assumed frequency in MHz (default: 100.0)")
-    parser.add_argument("--max-cycles", type=int, default=5000000, help="Timeout cycle limit (default: 5000000)")
+    parser.add_argument(
+        "--max-cycles",
+        type=int,
+        default=0,
+        help="Timeout cycle limit (0 = auto per-suite default; >0 overrides all)",
+    )
     parser.add_argument("--vcd", action="store_true", help="Dump VCD waveform for each run")
     parser.add_argument("--out-dir", default="results", help="Output directory (default: results)")
     args = parser.parse_args()
 
     cores = [c.strip() for c in re.split(r"[,\s]+", args.cores) if c.strip()]
-    benches = [b.strip() for b in re.split(r"[,\s]+", args.benches) if b.strip()]
+    if args.benches.strip():
+        benches = [b.strip() for b in re.split(r"[,\s]+", args.benches) if b.strip()]
+        selected_suite_label = "custom"
+    else:
+        req_suites = [s.strip() for s in re.split(r"[,\s]+", args.suite) if s.strip()]
+        if not req_suites or "all" in req_suites:
+            benches = [name for name, _ in DEFAULT_BENCHES]
+            selected_suite_label = "all"
+        else:
+            unknown = [s for s in req_suites if s not in SUITES]
+            if unknown:
+                valid = ", ".join(["all", *SUITES.keys()])
+                print(
+                    f"[ERROR] Unknown suite(s): {', '.join(unknown)}. Valid options: {valid}",
+                    file=sys.stderr,
+                )
+                return 2
+            benches = []
+            seen = set()
+            for s in req_suites:
+                for b in SUITES[s]:
+                    if b not in seen:
+                        benches.append(b)
+                        seen.add(b)
+            selected_suite_label = ",".join(req_suites)
+
     config_tag = args.config_tag.strip() or args.isa
     out_dir = ROOT_DIR / args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -246,6 +324,9 @@ def main() -> int:
     # 3. 执行 (core x bench) 评测矩阵
     records = []
     any_failed = False
+    total_runs = len(cores) * len(benches)
+    run_idx = 0
+    used_max_cycles = []
 
     for c in cores:
         meta = core_meta[c]
@@ -256,8 +337,15 @@ def main() -> int:
             else f"{c}_{config_tag}"
         )
         for b in benches:
+            run_idx += 1
             bench_id = b.replace("/", "_")
             suite = SUITE_MAP.get(b, "custom")
+            eff_max_cycles = (
+                args.max_cycles
+                if args.max_cycles > 0
+                else SUITE_DEFAULT_MAX_CYCLES.get(suite, 5_000_000)
+            )
+            used_max_cycles.append(eff_max_cycles)
             base_rec = {
                 "core": c,
                 "core_config": effective_cfg,
@@ -311,7 +399,7 @@ def main() -> int:
                 f"+HEX={bench_meta[b]['hex']}",
                 f"+CODE_BYTES={bench_meta[b]['code_bytes']}",
                 f"+FREQ_MHZ={args.freq_mhz}",
-                f"+MAX_CYCLES={args.max_cycles}",
+                f"+MAX_CYCLES={eff_max_cycles}",
             ]
             if args.vcd:
                 sim_cmd.append(f"+VCD={out_dir / f'{c}_{bench_id}.vcd'}")
@@ -340,10 +428,19 @@ def main() -> int:
             if b == "coremark":
                 cm_iters = os.environ.get("COREMARK_ITERS", "1")
                 run_mode = f"sim_regression_iter{cm_iters}_not_official_coremark"
+            elif suite == "embench":
+                gsf = os.environ.get("EMBENCH_GSF", "1")
+                run_mode = f"baremetal_roi_gsf{gsf}"
             elif roi_used:
                 run_mode = "baremetal_roi"
             else:
                 run_mode = "baremetal_full"
+
+            print(
+                f"[{run_idx:>{len(str(total_runs))}}/{total_runs}] "
+                f"{c:<9} {b:<26} {status:<8} cycles={cycles}",
+                flush=True,
+            )
 
             base_rec.update({
                 "status": status,
@@ -375,20 +472,24 @@ def main() -> int:
 
     # 4. 导出 results.json（包含完整编译参数、存储模型、计时起止规则与各测试日志路径，便于 B 线 CI 复跑）
     cross_prefix = os.environ.get("CROSS", "riscv64-unknown-elf-")
+    reported_max_cycles = args.max_cycles if args.max_cycles > 0 else (max(used_max_cycles) if used_max_cycles else 5_000_000)
     json_payload = {
         "schema_version": "1.0",
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "environment": {
+            "suite": selected_suite_label,
             "isa": args.isa,
             "mabi": "ilp32",
             "opt": args.opt,
             "config_tag": config_tag,
             "core_defines": args.core_defines.strip(),
             "freq_mhz": args.freq_mhz,
-            "max_cycles": args.max_cycles,
+            "max_cycles": reported_max_cycles,
+            "max_cycles_policy": "explicit_override" if args.max_cycles > 0 else "per_suite_default",
             "cflags": (
                 f"-march={args.isa} -mabi=ilp32 {args.opt} -g -Wall -Wextra "
-                "-ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns"
+                "-ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns "
+                "-Ibench/common -Ibench/common/libc"
             ),
             "ldflags": "-T bench/common/linker.ld -nostdlib -Wl,--no-warn-rwx-segments",
             "gcc": get_tool_version([f"{cross_prefix}gcc", "--version"]),
@@ -435,55 +536,99 @@ def main() -> int:
         for r in records:
             writer.writerow(r)
 
-    # 6. 终端打印直观汇总对比表
-    print(f"\n==================== RISCV-BENCH REPORT ({args.isa} {args.opt} @ {args.freq_mhz:.0f} MHz) ====================")
+    # 6. 终端打印直观汇总对比表（列宽按当前批次最长内容自动对齐）
+    w_core = max(10, max((len(r["core"]) for r in records), default=4) + 1)
+    w_test = max(11, max((len(r["test"]) for r in records), default=4) + 1)
+    w_suite = max(10, max((len(r["suite"]) for r in records), default=5) + 1)
+    w_status = max(8, max((len(r["status"]) for r in records), default=6) + 1)
+    w_cyc = max(9, max((len(str(r["cycles"])) for r in records), default=1))
+    w_ins = max(9, max((len(str(r["instret"])) for r in records), default=1))
+    w_code = max(6, max((len(str(r["code_size_bytes"])) for r in records), default=1))
+    w_exec = max(9, max((len(f"{r['exec_time_us']:.2f}") for r in records), default=4))
+    w_stall = max(8, max((len(str(r["stall_cycles"])) for r in records), default=1))
+    w_flush = max(7, max((len(str(r["flush_events"])) for r in records), default=1))
+    w_busw = max(5, max((len(str(r["bus_wait_cycles"])) for r in records), default=1))
+
+    print(
+        f"\n==================== RISCV-BENCH REPORT "
+        f"(suite={selected_suite_label}, {args.isa} {args.opt} @ {args.freq_mhz:.0f} MHz) ===================="
+    )
     header = (
-        f"{'Core':<10} {'Test':<11} {'Suite':<10} {'Status':<8} "
-        f"{'Cycles':>9} {'Instret':>9} {'CPI':>6} {'CodeB':>6} "
-        f"{'Exec(us)':>9} {'Stall':>8} {'Flush':>7} {'BusW':>5}"
+        f"{'Core':<{w_core}} {'Test':<{w_test}} {'Suite':<{w_suite}} {'Status':<{w_status}} "
+        f"{'Cycles':>{w_cyc}} {'Instret':>{w_ins}} {'CPI':>6} {'CodeB':>{w_code}} "
+        f"{'Exec(us)':>{w_exec}} {'Stall':>{w_stall}} {'Flush':>{w_flush}} {'BusW':>{w_busw}}"
     )
     print(header)
     print("-" * len(header))
     for r in records:
         print(
-            f"{r['core']:<10} {r['test']:<11} {r['suite']:<10} {r['status']:<8} "
-            f"{r['cycles']:>9d} {r['instret']:>9d} {r['cpi']:>6.3f} {r['code_size_bytes']:>6d} "
-            f"{r['exec_time_us']:>9.2f} {r['stall_cycles']:>8d} {r['flush_events']:>7d} {r['bus_wait_cycles']:>5d}"
+            f"{r['core']:<{w_core}} {r['test']:<{w_test}} {r['suite']:<{w_suite}} {r['status']:<{w_status}} "
+            f"{r['cycles']:>{w_cyc}d} {r['instret']:>{w_ins}d} {r['cpi']:>6.3f} {r['code_size_bytes']:>{w_code}d} "
+            f"{r['exec_time_us']:>{w_exec}.2f} {r['stall_cycles']:>{w_stall}d} "
+            f"{r['flush_events']:>{w_flush}d} {r['bus_wait_cycles']:>{w_busw}d}"
         )
 
     # 若同时跑了 ibex 和 picorv32，额外打印同台提速比与退休指令一致性检查
     by_key = {(r["core"], r["test"]): r for r in records}
     if "ibex" in cores and "picorv32" in cores:
-        print("\n-------------------- Ibex vs PicoRV32 Head-to-Head --------------------")
-        print(f"{'Test':<11} {'Instret(Eq?)':>14} {'Pico Cycles':>12} {'Ibex Cycles':>12} {'Pico CPI':>9} {'Ibex CPI':>9} {'Speedup':>9}")
+        h2h_rows = []
         speedups = []
+        suite_speedups: dict[str, list[float]] = {}
         for b in benches:
             rp = by_key.get(("picorv32", b))
             ri = by_key.get(("ibex", b))
             if rp and ri and rp["status"] == "PASS" and ri["status"] == "PASS" and ri["cycles"] > 0:
                 sp = rp["cycles"] / ri["cycles"]
                 speedups.append(sp)
+                suite_speedups.setdefault(ri["suite"], []).append(sp)
                 eq_tag = "OK" if rp["instret"] == ri["instret"] else f"DIFF({rp['instret']}/{ri['instret']})"
                 inst_col = f"{ri['instret']} ({eq_tag})"
+                h2h_rows.append((b, inst_col, rp["cycles"], ri["cycles"], rp["cpi"], ri["cpi"], sp))
+        if h2h_rows:
+            w_ht = max(11, max(len(x[0]) for x in h2h_rows) + 1)
+            w_hi = max(14, max(len(x[1]) for x in h2h_rows))
+            w_hp = max(12, max(len(str(x[2])) for x in h2h_rows))
+            w_hb = max(12, max(len(str(x[3])) for x in h2h_rows))
+            print("\n-------------------- Ibex vs PicoRV32 Head-to-Head --------------------")
+            print(
+                f"{'Test':<{w_ht}} {'Instret(Eq?)':>{w_hi}} {'Pico Cycles':>{w_hp}} "
+                f"{'Ibex Cycles':>{w_hb}} {'Pico CPI':>9} {'Ibex CPI':>9} {'Speedup':>9}"
+            )
+            for b, inst_col, p_cyc, i_cyc, p_cpi, i_cpi, sp in h2h_rows:
                 print(
-                    f"{b:<11} {inst_col:>14} "
-                    f"{rp['cycles']:>12d} {ri['cycles']:>12d} "
-                    f"{rp['cpi']:>9.3f} {ri['cpi']:>9.3f} {sp:>8.2f}x"
+                    f"{b:<{w_ht}} {inst_col:>{w_hi}} "
+                    f"{p_cyc:>{w_hp}d} {i_cyc:>{w_hb}d} "
+                    f"{p_cpi:>9.3f} {i_cpi:>9.3f} {sp:>8.2f}x"
                 )
-        if speedups:
             geomean = math.exp(sum(math.log(x) for x in speedups) / len(speedups))
             print(f"Geometric Mean Speedup (Ibex / PicoRV32 over {len(speedups)} tests): {geomean:.2f}x")
+            if len(suite_speedups) > 1:
+                parts = []
+                for s_name, vals in suite_speedups.items():
+                    s_gm = math.exp(sum(math.log(x) for x in vals) / len(vals))
+                    parts.append(f"{s_name}({len(vals)}): {s_gm:.2f}x")
+                print("  Per-suite Geomean: " + " | ".join(parts))
 
     # 若本次测试中有基准启用了 0x1000_0008 ROI 计时触发口，额外打印纯核心区指标摘要
     roi_recs = [r for r in records if r["roi_used"]]
     if roi_recs:
+        w_rt = max(16, max(len(r["test"]) for r in roi_recs) + 1)
+        w_rc = max(11, max(len(str(r["roi_cycles"])) for r in roi_recs))
+        w_ri = max(11, max(len(str(r["roi_instret"])) for r in roi_recs))
+        w_re = max(10, max(len(f"{r['roi_exec_time_us']:.2f}") for r in roi_recs))
+        w_rs = max(8, max(len(str(r["roi_stall_cycles"])) for r in roi_recs))
+        w_rf = max(7, max(len(str(r["roi_flush_events"])) for r in roi_recs))
+        w_rb = max(5, max(len(str(r["roi_bus_wait_cycles"])) for r in roi_recs))
         print("\n-------------------- ROI Window Summary (0x1000_0008 Triggered) --------------------")
-        print(f"{'Core':<10} {'Test':<16} {'ROI Cycles':>11} {'ROI Instret':>11} {'ROI CPI':>8} {'ROI(us)':>10} {'Stall':>8} {'Flush':>7} {'BusW':>5}")
+        print(
+            f"{'Core':<{w_core}} {'Test':<{w_rt}} {'ROI Cycles':>{w_rc}} {'ROI Instret':>{w_ri}} "
+            f"{'ROI CPI':>8} {'ROI(us)':>{w_re}} {'Stall':>{w_rs}} {'Flush':>{w_rf}} {'BusW':>{w_rb}}"
+        )
         for r in roi_recs:
             print(
-                f"{r['core']:<10} {r['test']:<16} {r['roi_cycles']:>11d} {r['roi_instret']:>11d} "
-                f"{r['roi_cpi']:>8.3f} {r['roi_exec_time_us']:>10.2f} "
-                f"{r['roi_stall_cycles']:>8d} {r['roi_flush_events']:>7d} {r['roi_bus_wait_cycles']:>5d}"
+                f"{r['core']:<{w_core}} {r['test']:<{w_rt}} {r['roi_cycles']:>{w_rc}d} {r['roi_instret']:>{w_ri}d} "
+                f"{r['roi_cpi']:>8.3f} {r['roi_exec_time_us']:>{w_re}.2f} "
+                f"{r['roi_stall_cycles']:>{w_rs}d} {r['roi_flush_events']:>{w_rf}d} {r['roi_bus_wait_cycles']:>{w_rb}d}"
             )
 
     print(f"\nSaved: {format_path(json_path)}  &  {format_path(csv_path)}")
