@@ -42,7 +42,8 @@ riscv-bench/
 │   ├── qsort/                   # 微基准 5（suite=microbench）：128 元素递归快速排序（栈帧 + 访存分支综合）
 │   ├── mem_stream/              # 微基准 6（suite=microbench）：1024 步指针追逐 + 搬运累加（Load-Use 与双总线专项）
 │   ├── coremark/                # 国际标杆（suite=coremark）：EEMBC CoreMark（官方核心零改动 + ROI 计时）
-│   └── embench/                 # 国际标杆（suite=embench）：Embench-IoT 2.0 全部 16 项纯整数基准（官方源码零改动 + ROI 计时）
+│   ├── embench/                 # 国际标杆（suite=embench）：Embench-IoT 2.0 全部 16 项纯整数基准（官方源码零改动 + ROI 计时）
+│   └── riscv-tests/             # 指令准入（suite=rv32ui 40 项 + rv32um 8 项）：官方 riscv-tests（源码零改动 + 双复位适配头）
 ├── docs/
 │   └── USAGE.md                 # 平台完整使用手册、全部参数速查、DSE 调参配方与报表解读
 ├── scripts/
@@ -103,8 +104,10 @@ riscv-bench/
 ### 4.2 常用命令（全部参数与 DSE 调参配方详见 [docs/USAGE.md](docs/USAGE.md)）
 
 ```bash
-# 1. 批量报表（默认 SUITE=all 跑全量 24 题并导出 results/results.json 与 results/summary.csv）
-make report                                   # 全量 24 题（48 组双核）
+# 1. 批量报表（默认 SUITE=all 跑全量 72 题并导出 results/results.json 与 results/summary.csv）
+make report                                   # 全量 72 题（rv32i 下 rv32um 自动 SKIP_INCOMPATIBLE）
+make report SUITE=rv32ui                      # 仅跑官方 RV32I 指令准入测试（40 题）
+make report SUITE=rv32um MARCH=rv32im         # 仅跑官方 RV32M 乘除指令测试（8 题）
 make report SUITE=sanity,microbench,coremark  # 3 秒快速回归（冒烟 + 6 微基准 + CoreMark）
 make report SUITE=embench                     # 仅跑 Embench-IoT 16 项纯整数基准
 make report SUITE=coremark                    # 仅跑 CoreMark
@@ -133,7 +136,12 @@ make clean
 
 ---
 
-## 5. 全量 24 项裸机实测对比结果（`rv32i -O2`，`@ 100 MHz`）
+> **官方指令级功能验证（`riscv-tests`，commit `61d7d486`）**：
+> - **`SUITE=rv32ui`（40 项，纯 `rv32i`）**：Ibex **40/40 PASS**，PicoRV32 **40/40 PASS**，`instret` **40/40 严格一致**（Ibex 几何平均提速 **3.70×**）。
+> - **`SUITE=rv32um`（8 项，`rv32im`）**：Ibex **8/8 PASS**，PicoRV32 **8/8 PASS**，`instret` **8/8 严格一致**（Ibex 几何平均提速 **3.95×**；`rv32i` 下自动标记 `SKIP_INCOMPATIBLE`）。
+> - 上游另外 3 项特殊测试（`fence` / `ma_data` / `fence_i`）的源码仍保留且可单独复现，实测差异详见 [bench/riscv-tests/VERSION.md](bench/riscv-tests/VERSION.md)（其中 `fence` 检出 PicoRV32 在第 5 小题非零 `rd` 编码上 `FAIL_EXIT`，`ma_data` 在 PicoRV32 `CATCH_MISALIGN=1` 下按预期 trap）。
+
+## 5. 全量 24 项性能基准裸机实测对比结果（`rv32i -O2`，`@ 100 MHz`）
 
 两颗核运行**完全相同的 `firmware.hex`**，全量 24 项基准（1 项冒烟 + 6 项微基准 + CoreMark + 16 项 Embench-IoT = **48 组**）全部 **PASS**，退休指令数与写访存次数 **24/24 严格逐条一致**，`bus_wait` 均为 `0`：
 

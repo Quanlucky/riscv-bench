@@ -47,6 +47,7 @@ SIM_BIN     = $(SIM_OBJ_DIR)/Vsoc_top
 
 # 支持单文件或多文件外部 C 测试集（如 CoreMark / Embench-IoT）：
 # 默认自动收集 bench/$(BENCH)/*.c，若存在 bench/$(BENCH)/bench.mk 可追加公共源码与宏定义
+BENCH_CRT0   = bench/common/start.S
 BENCH_SRCS   = $(wildcard bench/$(BENCH)/*.c)
 BENCH_HDRS   = $(wildcard bench/$(BENCH)/*.h)
 BENCH_CFLAGS = -Ibench/$(BENCH)
@@ -105,10 +106,10 @@ $(COMMON_DIR)/%.o: bench/common/libc/%.c $(LIBC_HDRS)
 $(LIBMEM): $(LIBC_OBJS)
 	$(AR) rcs $@ $^
 
-$(BENCH_DIR)/firmware.elf: bench/common/start.S bench/common/linker.ld bench/common/mmio.h $(LIBC_HDRS) $(BENCH_SRCS) $(BENCH_HDRS) $(BENCH_MK) $(LIBMEM)
+$(BENCH_DIR)/firmware.elf: $(BENCH_CRT0) bench/common/linker.ld bench/common/mmio.h $(LIBC_HDRS) $(BENCH_SRCS) $(BENCH_HDRS) $(BENCH_MK) $(LIBMEM)
 	@test -n "$(strip $(BENCH_SRCS))" || { echo "[ERROR] No .c sources found for BENCH=$(BENCH) (expected bench/$(BENCH)/*.c or bench.mk)"; exit 1; }
 	@mkdir -p $(BENCH_DIR)
-	$(CC) $(CFLAGS) $(BENCH_CFLAGS) $(LDFLAGS) bench/common/start.S $(BENCH_SRCS) $(LIBMEM) $(LIBGCC) -o $@
+	$(CC) $(CFLAGS) $(BENCH_CFLAGS) $(LDFLAGS) $(BENCH_CRT0) $(BENCH_SRCS) $(LIBMEM) $(LIBGCC) -o $@
 
 $(BENCH_DIR)/size.txt: $(BENCH_DIR)/firmware.elf
 	$(SIZE) $< > $@

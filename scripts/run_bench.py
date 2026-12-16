@@ -58,6 +58,58 @@ SUITES = {
         "embench/src/ud",
         "embench/src/xgboost",
     ],
+    "rv32ui": [
+        "riscv-tests/rv32ui/add",
+        "riscv-tests/rv32ui/addi",
+        "riscv-tests/rv32ui/and",
+        "riscv-tests/rv32ui/andi",
+        "riscv-tests/rv32ui/auipc",
+        "riscv-tests/rv32ui/beq",
+        "riscv-tests/rv32ui/bge",
+        "riscv-tests/rv32ui/bgeu",
+        "riscv-tests/rv32ui/blt",
+        "riscv-tests/rv32ui/bltu",
+        "riscv-tests/rv32ui/bne",
+        "riscv-tests/rv32ui/jal",
+        "riscv-tests/rv32ui/jalr",
+        "riscv-tests/rv32ui/lb",
+        "riscv-tests/rv32ui/lbu",
+        "riscv-tests/rv32ui/ld_st",
+        "riscv-tests/rv32ui/lh",
+        "riscv-tests/rv32ui/lhu",
+        "riscv-tests/rv32ui/lui",
+        "riscv-tests/rv32ui/lw",
+        "riscv-tests/rv32ui/or",
+        "riscv-tests/rv32ui/ori",
+        "riscv-tests/rv32ui/sb",
+        "riscv-tests/rv32ui/sh",
+        "riscv-tests/rv32ui/simple",
+        "riscv-tests/rv32ui/sll",
+        "riscv-tests/rv32ui/slli",
+        "riscv-tests/rv32ui/slt",
+        "riscv-tests/rv32ui/slti",
+        "riscv-tests/rv32ui/sltiu",
+        "riscv-tests/rv32ui/sltu",
+        "riscv-tests/rv32ui/sra",
+        "riscv-tests/rv32ui/srai",
+        "riscv-tests/rv32ui/srl",
+        "riscv-tests/rv32ui/srli",
+        "riscv-tests/rv32ui/st_ld",
+        "riscv-tests/rv32ui/sub",
+        "riscv-tests/rv32ui/sw",
+        "riscv-tests/rv32ui/xor",
+        "riscv-tests/rv32ui/xori",
+    ],
+    "rv32um": [
+        "riscv-tests/rv32um/div",
+        "riscv-tests/rv32um/divu",
+        "riscv-tests/rv32um/mul",
+        "riscv-tests/rv32um/mulh",
+        "riscv-tests/rv32um/mulhsu",
+        "riscv-tests/rv32um/mulhu",
+        "riscv-tests/rv32um/rem",
+        "riscv-tests/rv32um/remu",
+    ],
 }
 
 # 各测试集默认仿真周期上限（命令行显式指定 --max-cycles 时统一按命令行覆盖）
@@ -66,6 +118,13 @@ SUITE_DEFAULT_MAX_CYCLES = {
     "microbench": 5_000_000,
     "coremark": 20_000_000,
     "embench": 500_000_000,
+    "rv32ui": 1_000_000,
+    "rv32um": 1_000_000,
+}
+
+# 各测试集必需的 RV32 单字母 ISA 扩展（不满足时自动记为 SKIP_INCOMPATIBLE，不报编译错）
+SUITE_REQUIRED_EXT = {
+    "rv32um": "m",
 }
 
 DEFAULT_BENCHES = [
@@ -272,12 +331,19 @@ def main() -> int:
 
     core_meta = {c: parse_core_yaml(c) for c in cores}
 
-    # 1. 预编译各基准程序（所有核共享同一份 firmware.hex；若全部核均不兼容则跳过编译）
+    # 1. 预编译各基准程序（所有核共享同一份 firmware.hex；若全部核或 ISA 扩展均不兼容则跳过编译）
+    isa_base = args.isa.split("_", 1)[0].lower()
+    isa_exts = isa_base[4:] if isa_base.startswith("rv32") else isa_base
     any_compatible_core = any(args.isa in core_meta[c]["supported_isa"] for c in cores)
     bench_ok = {}
     bench_meta = {}
     opt_clean = args.opt.replace("-", "")
     for b in benches:
+        b_suite = SUITE_MAP.get(b, "custom")
+        req_ext = SUITE_REQUIRED_EXT.get(b_suite)
+        if req_ext and req_ext not in isa_exts:
+            bench_ok[b] = "SKIP"
+            continue
         if not any_compatible_core:
             bench_ok[b] = False
             continue
@@ -381,8 +447,14 @@ def main() -> int:
                 "run_mode": "baremetal_full",
             }
 
-            if core_ok[c] == "SKIP":
+            if core_ok[c] == "SKIP" or bench_ok[b] == "SKIP":
                 base_rec["status"] = "SKIP_INCOMPATIBLE"
+                base_rec["exit_code"] = 0
+                print(
+                    f"[{run_idx:>{len(str(total_runs))}}/{total_runs}] "
+                    f"{c:<9} {b:<26} {'SKIP_INCOMPATIBLE':<17} (isa={args.isa})",
+                    flush=True,
+                )
                 records.append(base_rec)
                 continue
 
@@ -431,6 +503,8 @@ def main() -> int:
             elif suite == "embench":
                 gsf = os.environ.get("EMBENCH_GSF", "1")
                 run_mode = f"baremetal_roi_gsf{gsf}"
+            elif suite in ("rv32ui", "rv32um"):
+                run_mode = "isa_compliance_asm"
             elif roi_used:
                 run_mode = "baremetal_roi"
             else:

@@ -10,7 +10,9 @@
 
 | 我想做什么 | 直接复制这条命令 | 说明 |
 | :--- | :--- | :--- |
-| **全量跑 24 题并出总表 + JSON/CSV** | `make report` | 默认 `SUITE=all`，双核跑全量 48 组（几分钟），导出 `results/results.json` 和 `results/summary.csv` |
+| **全量跑 72 题并出总表 + JSON/CSV** | `make report` | 默认 `SUITE=all`，跑全量 6 大套件（`rv32i` 下 `rv32um` 自动 `SKIP_INCOMPATIBLE`），导出 `results/results.json` 和 `results/summary.csv` |
+| **跑官方 RV32I 指令准入测试（40 题）** | `make report SUITE=rv32ui` | 双核逐条验证 40 项标准 RV32I 指令边界（需 `rv32i` 及以上） |
+| **跑官方 RV32M 乘除指令测试（8 题）** | `make report SUITE=rv32um MARCH=rv32im` | 自动开启硬件乘除扩展并验证 `mul`/`div`/`rem` 等 8 项指令 |
 | **3 秒快速回归（冒烟 + 微基准 + CoreMark）** | `make report SUITE=sanity,microbench,coremark` | 跳过耗时较长的 Embench，改完代码后秒级验证 |
 | **只跑 Embench-IoT 16 题出总表** | `make report SUITE=embench` | 自动放宽周期上限至 5 亿，无需手写 `MAX_CYCLES` |
 | **只跑 CoreMark 1 题出报表** | `make report SUITE=coremark` | 同时输出全程周期与 `0x1000_0008` 纯 ROI 核心区周期 |
@@ -49,7 +51,7 @@
 | **`CORE`** | `ibex` | `ibex` / `picorv32` | 单核模式（`build-core` / `run`）指定待测处理器核 |
 | **`CORES`** | `ibex picorv32` | 空格分隔的核名列表 | 多核模式（`compare` / `report`）指定参与评测的核，如 `CORES=ibex` 或 `CORES="ibex picorv32"` |
 | **`BENCH`** | `smoke` | 见第 4 节全部 24 题路径 | 单题模式（`build-bench` / `run` / `compare`）指定测试程序，如 `matmul`、`coremark`、`embench/src/crc32` |
-| **`SUITE`** | `all` | `all` 或 `sanity`、`microbench`、`coremark`、`embench`（支持逗号拼选） | 批量报表模式（`report`）按测试集名称选跑范围，如 `SUITE=embench`、`SUITE=sanity,microbench,coremark` |
+| **`SUITE`** | `all` | `all` 或 `sanity`、`microbench`、`coremark`、`embench`、`rv32ui`、`rv32um`（支持逗号拼选） | 批量报表模式（`report`）按测试集名称选跑范围，如 `SUITE=rv32ui`、`SUITE=embench`、`SUITE=sanity,microbench,coremark` |
 | **`MARCH`** | `rv32i` | `rv32i` / `rv32im` / `rv32ic` / `rv32imc` | RISC-V `-march` 指令集；Makefile 会自动解析单字母扩展 `m`/`c` 联动向 Verilator 注入 `+define+CORE_ISA_M` / `+define+CORE_ISA_C` |
 | **`MABI`** | `ilp32` | `ilp32` | GCC ABI，32 位纯整数核固定使用 `ilp32` |
 | **`OPT`** | `-O2` | `-O0` / `-O1` / `-O2` / `-O3` / `-Os` | GCC 优化等级；不同优化等级会自动隔离编译目录 |
@@ -64,9 +66,9 @@
 
 ---
 
-## 4. 全部 4 大测试集（`SUITE`）与 24 项基准清单
+## 4. 全部 6 大测试集（`SUITE`）与 72 项基准清单
 
-平台按**测试集原名**组织为 4 个 `SUITE`，在 [scripts/run_bench.py](../scripts/run_bench.py) 的 `SUITES` 字典中统一登记：
+平台按**测试集原名**组织为 6 个 `SUITE`，在 [scripts/run_bench.py](../scripts/run_bench.py) 的 `SUITES` 字典中统一登记：
 
 | `SUITE` 名称 | 默认周期上限 | 题数 | 包含的 `BENCH` 名称 | 定位与典型瓶颈 |
 | :--- | :---: | :---: | :--- | :--- |
@@ -74,16 +76,20 @@
 | **`microbench`** | `5,000,000` | 6 | `matmul`、`crc32`、`fir`、`bsearch`、`qsort`、`mem_stream` | 单瓶颈微基准探针：乘法循环（`matmul`/`fir`）、位运算（`crc32`）、分支冲刷（`bsearch`）、递归栈帧（`qsort`）、Load-Use 与双总线（`mem_stream`） |
 | **`coremark`** | `20,000,000` | 1 | `coremark` | EEMBC CoreMark 综合整数基准（静态内存、核心算法零改动、启用 `0x1000_0008` ROI 计时） |
 | **`embench`** | `500,000,000` | 16 | `embench/src/aha-mont64`、`crc32`、`edn`、`huffbench`、`matmult-int`、`md5sum`、`nettle-aes`、`nettle-sha256`、`nsichneu`、`picojpeg`、`qrduino`、`sglib-combined`、`slre`、`tarfind`、`ud`、`xgboost` | Embench-IoT 2.0 全部 16 项纯整数基准（官方源码零改动、全部启用 `0x1000_0008` ROI 计时；不含 3 项浮点题 `wikisort`/`depthconv`/`statemate`） |
+| **`rv32ui`** | `1,000,000` | 40 | `riscv-tests/rv32ui/add`、`addi`、`and`、`...`、`xori`（详见 `bench/riscv-tests/VERSION.md`） | RISC-V 官方 RV32I 单指令边界验证（源码零改动；另保留 `fence`/`ma_data`/`fence_i` 供单题复现） |
+| **`rv32um`** | `1,000,000` | 8 | `riscv-tests/rv32um/div`、`divu`、`mul`、`mulh`、`mulhsu`、`mulhu`、`rem`、`remu` | RISC-V 官方 RV32M 乘除指令验证（需 `M` 扩展；无 `M` 时自动记为 `SKIP_INCOMPATIBLE`） |
 
 **`SUITE` 点选示例**：
 ```bash
-make report                                   # 等价于 SUITE=all（跑全部 24 题）
+make report                                   # 等价于 SUITE=all（跑全部 72 题；rv32i 下 rv32um 自动跳过）
+make report SUITE=rv32ui                      # 只跑 RV32I 指令测试 40 题
+make report SUITE=rv32um MARCH=rv32im         # 只跑 RV32M 乘除测试 8 题
 make report SUITE=sanity                      # 只跑冒烟 1 题
 make report SUITE=microbench                  # 只跑 6 个自研微基准
 make report SUITE=coremark                    # 只跑 CoreMark
 make report SUITE=embench                     # 只跑 Embench-IoT 16 题
 make report SUITE=sanity,microbench,coremark  # 逗号组合任意多个测试集（8 题，约 3 秒）
-make report SUITE=coremark,embench            # 仅跑国际标准套件（17 题）
+make report SUITE=coremark,embench            # 仅跑国际标准性能套件（17 题）
 ```
 
 ---
@@ -192,7 +198,7 @@ gtkwave results/ibex_smoke.vcd
 | CLI 参数 | 默认值 | 说明 |
 | :--- | :---: | :--- |
 | `--cores` | `ibex,picorv32` | 逗号或空格分隔的待测核列表（自动读取 `cores/<core>/core.yaml` 检查 ISA 兼容性） |
-| `--suite` | `all` | 按测试集名选跑：`all` 或逗号分隔的 `sanity`、`microbench`、`coremark`、`embench` |
+| `--suite` | `all` | 按测试集名选跑：`all` 或逗号分隔的 `sanity`、`microbench`、`coremark`、`embench`、`rv32ui`、`rv32um` |
 | `--benches` | 空 | 显式指定任意逗号分隔的测试名列表（**传入时优先级高于 `--suite`**），如 `--benches smoke,matmul,embench/src/crc32` |
 | `--isa` | `rv32i` | RISC-V `-march` 指令集；若某核 `core.yaml` 不支持该 ISA，会自动标记 `SKIP_INCOMPATIBLE` |
 | `--opt` | `-O2` | GCC 优化等级 |
