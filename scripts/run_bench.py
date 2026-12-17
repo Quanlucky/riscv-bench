@@ -7,7 +7,7 @@ riscv-bench 多核自动评测与结构化报表导出脚本 (scripts/run_bench.
   2. 严格对齐 B 线 6 态 status 枚举（PASS / FAIL_WRONG_RESULT / FAIL_COMPILE /
      FAIL_SIM_ERROR / TIMEOUT / SKIP_INCOMPATIBLE）；
   3. 导出 results/results.json（结构化元数据 + 全字段指标）与 results/summary.csv；
-  4. 终端打印双核/多核并排对比表（含退休指令数一致性核验与 Ibex 相对提速比）。
+  4. 终端打印多核并排对比表（含全核退休指令数一致性核验与相对基线核提速比）。
 """
 import argparse
 import csv
@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
-DEFAULT_CORES = ["ibex", "picorv32"]
+DEFAULT_CORES = ["ibex", "picorv32", "vexriscv"]
 
 # 按“测试集名称（suite）”分组注册：新增测试集只需在此登记，无需按快慢分类
 SUITES = {
@@ -268,7 +268,12 @@ def main() -> int:
     parser.add_argument(
         "--cores",
         default=",".join(DEFAULT_CORES),
-        help="Comma-separated core names (default: ibex,picorv32)",
+        help="Comma-separated core names (default: ibex,picorv32,vexriscv)",
+    )
+    parser.add_argument(
+        "--baseline-core",
+        default="",
+        help="Baseline core for Head-to-Head speedup (default: picorv32 if present, else first active core)",
     )
     parser.add_argument(
         "--suite",
@@ -642,46 +647,86 @@ def main() -> int:
             f"{r['flush_events']:>{w_flush}d} {r['bus_wait_cycles']:>{w_busw}d}"
         )
 
-    # 若同时跑了 ibex 和 picorv32，额外打印同台提速比与退休指令一致性检查
+    # 若至少有 2 颗核跑出 PASS，额外打印通用 N 核同台对比表（含全核退休指令一致性与相对基线核提速比）
+    def short_core_label(name: str) -> str:
+        return {"picorv32": "Pico", "ibex": "Ibex", "vexriscv": "Vex"}.get(name, name)
+
     by_key = {(r["core"], r["test"]): r for r in records}
-    if "ibex" in cores and "picorv32" in cores:
+    active_cores = [
+        c for c in cores if any(by_key.get((c, b), {}).get("status") == "PASS" for b in benches)
+    ]
+    if len(active_cores) >= 2:
+        req_base = args.baseline_core.strip()
+        if req_base and req_base in active_cores:
+            base_core = req_base
+        elif "picorv32" in active_cores:
+            base_core = "picorv32"
+        else:
+            base_core = active_cores[0]
+        other_cores = [c for c in active_cores if c != base_core]
+        ordered_cores = [base_core, *other_cores]
+
         h2h_rows = []
-        speedups = []
-        suite_speedups: dict[str, list[float]] = {}
+        speedups: dict[str, list[float]] = {c: [] for c in other_cores}
+        suite_speedups: dict[str, dict[str, list[float]]] = {c: {} for c in other_cores}
         for b in benches:
-            rp = by_key.get(("picorv32", b))
-            ri = by_key.get(("ibex", b))
-            if rp and ri and rp["status"] == "PASS" and ri["status"] == "PASS" and ri["cycles"] > 0:
-                sp = rp["cycles"] / ri["cycles"]
-                speedups.append(sp)
-                suite_speedups.setdefault(ri["suite"], []).append(sp)
-                eq_tag = "OK" if rp["instret"] == ri["instret"] else f"DIFF({rp['instret']}/{ri['instret']})"
-                inst_col = f"{ri['instret']} ({eq_tag})"
-                h2h_rows.append((b, inst_col, rp["cycles"], ri["cycles"], rp["cpi"], ri["cpi"], sp))
+            recs = [by_key.get((c, b)) for c in ordered_cores]
+            if not all(r and r["status"] == "PASS" and r["cycles"] > 0 for r in recs):
+                continue
+            base_r = recs[0]
+            instrets = [r["instret"] for r in recs]
+            if len(set(instrets)) == 1:
+                inst_col = f"{instrets[0]} (OK)"
+            else:
+                inst_col = "DIFF(" + "/".join(str(x) for x in instrets) + ")"
+            cycs = [r["cycles"] for r in recs]
+            cpis = [r["cpi"] for r in recs]
+            sps = []
+            for c, r in zip(other_cores, recs[1:]):
+                sp = base_r["cycles"] / r["cycles"]
+                sps.append(sp)
+                speedups[c].append(sp)
+                suite_speedups[c].setdefault(r["suite"], []).append(sp)
+            h2h_rows.append((b, inst_col, cycs, cpis, sps))
+
         if h2h_rows:
+            labels = {c: short_core_label(c) for c in ordered_cores}
+            base_lbl = labels[base_core]
+            title_cores = " vs ".join(labels[c] for c in [*other_cores, base_core])
             w_ht = max(11, max(len(x[0]) for x in h2h_rows) + 1)
             w_hi = max(14, max(len(x[1]) for x in h2h_rows))
-            w_hp = max(12, max(len(str(x[2])) for x in h2h_rows))
-            w_hb = max(12, max(len(str(x[3])) for x in h2h_rows))
-            print("\n-------------------- Ibex vs PicoRV32 Head-to-Head --------------------")
-            print(
-                f"{'Test':<{w_ht}} {'Instret(Eq?)':>{w_hi}} {'Pico Cycles':>{w_hp}} "
-                f"{'Ibex Cycles':>{w_hb}} {'Pico CPI':>9} {'Ibex CPI':>9} {'Speedup':>9}"
-            )
-            for b, inst_col, p_cyc, i_cyc, p_cpi, i_cpi, sp in h2h_rows:
-                print(
-                    f"{b:<{w_ht}} {inst_col:>{w_hi}} "
-                    f"{p_cyc:>{w_hp}d} {i_cyc:>{w_hb}d} "
-                    f"{p_cpi:>9.3f} {i_cpi:>9.3f} {sp:>8.2f}x"
-                )
-            geomean = math.exp(sum(math.log(x) for x in speedups) / len(speedups))
-            print(f"Geometric Mean Speedup (Ibex / PicoRV32 over {len(speedups)} tests): {geomean:.2f}x")
-            if len(suite_speedups) > 1:
-                parts = []
-                for s_name, vals in suite_speedups.items():
-                    s_gm = math.exp(sum(math.log(x) for x in vals) / len(vals))
-                    parts.append(f"{s_name}({len(vals)}): {s_gm:.2f}x")
-                print("  Per-suite Geomean: " + " | ".join(parts))
+            w_cycs = [
+                max(len(f"{labels[c]} Cyc"), 9, max(len(str(x[2][i])) for x in h2h_rows))
+                for i, c in enumerate(ordered_cores)
+            ]
+            w_cpis = [max(len(f"{labels[c]} CPI"), 8) for c in ordered_cores]
+            w_sps = [max(len(f"{labels[c]}/{base_lbl}"), 8) for c in other_cores]
+
+            print(f"\n-------------------- {title_cores} Head-to-Head (base={base_core}) --------------------")
+            h_parts = [f"{'Test':<{w_ht}}", f"{'Instret(Eq?)':>{w_hi}}"]
+            h_parts += [f"{labels[c] + ' Cyc':>{w_cycs[i]}}" for i, c in enumerate(ordered_cores)]
+            h_parts += [f"{labels[c] + ' CPI':>{w_cpis[i]}}" for i, c in enumerate(ordered_cores)]
+            h_parts += [f"{labels[c] + '/' + base_lbl:>{w_sps[i]}}" for i, c in enumerate(other_cores)]
+            h_line = " ".join(h_parts)
+            print(h_line)
+            print("-" * len(h_line))
+            for b, inst_col, cycs, cpis, sps in h2h_rows:
+                r_parts = [f"{b:<{w_ht}}", f"{inst_col:>{w_hi}}"]
+                r_parts += [f"{cycs[i]:>{w_cycs[i]}d}" for i in range(len(ordered_cores))]
+                r_parts += [f"{cpis[i]:>{w_cpis[i]}.3f}" for i in range(len(ordered_cores))]
+                r_parts += [f"{sps[i]:>{w_sps[i] - 1}.2f}x" for i in range(len(other_cores))]
+                print(" ".join(r_parts))
+            for c in other_cores:
+                lbl = labels[c]
+                vals = speedups[c]
+                geomean = math.exp(sum(math.log(x) for x in vals) / len(vals))
+                print(f"Geometric Mean Speedup ({lbl} / {base_lbl} over {len(vals)} tests): {geomean:.2f}x")
+                if len(suite_speedups[c]) > 1:
+                    parts = []
+                    for s_name, s_vals in suite_speedups[c].items():
+                        s_gm = math.exp(sum(math.log(x) for x in s_vals) / len(s_vals))
+                        parts.append(f"{s_name}({len(s_vals)}): {s_gm:.2f}x")
+                    print(f"  Per-suite ({lbl} / {base_lbl}): " + " | ".join(parts))
 
     # 若本次测试中有基准启用了 0x1000_0008 ROI 计时触发口，额外打印纯核心区指标摘要
     roi_recs = [r for r in records if r["roi_used"]]

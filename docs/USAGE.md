@@ -11,17 +11,17 @@
 | 我想做什么 | 直接复制这条命令 | 说明 |
 | :--- | :--- | :--- |
 | **全量跑 72 题并出总表 + JSON/CSV** | `make report` | 默认 `SUITE=all`，跑全量 6 大套件（`rv32i` 下 `rv32um` 自动 `SKIP_INCOMPATIBLE`），导出 `results/results.json` 和 `results/summary.csv` |
-| **跑官方 RV32I 指令准入测试（40 题）** | `make report SUITE=rv32ui` | 双核逐条验证 40 项标准 RV32I 指令边界（需 `rv32i` 及以上） |
+| **跑官方 RV32I 指令准入测试（40 题）** | `make report SUITE=rv32ui` | 三核逐条验证 40 项标准 RV32I 指令边界（需 `rv32i` 及以上） |
 | **跑官方 RV32M 乘除指令测试（8 题）** | `make report SUITE=rv32um MARCH=rv32im` | 自动开启硬件乘除扩展并验证 `mul`/`div`/`rem` 等 8 项指令 |
 | **3 秒快速回归（冒烟 + 微基准 + CoreMark）** | `make report SUITE=sanity,microbench,coremark` | 跳过耗时较长的 Embench，改完代码后秒级验证 |
 | **只跑 Embench-IoT 16 题出总表** | `make report SUITE=embench` | 自动放宽周期上限至 5 亿，无需手写 `MAX_CYCLES` |
 | **只跑 CoreMark 1 题出报表** | `make report SUITE=coremark` | 同时输出全程周期与 `0x1000_0008` 纯 ROI 核心区周期 |
-| **双核同台 PK 某一道题** | `make compare BENCH=bsearch` | 依次在 `ibex` 和 `picorv32` 上跑同一份 `firmware.hex` 并排对比 |
-| **双核 PK 某一道 Embench 题** | `make compare BENCH=embench/src/crc32 MAX_CYCLES=50000000` | 单题 `compare` 默认上限 500 万，跑 Embench 需按需放宽 `MAX_CYCLES` |
+| **多核同台 PK 某一道题** | `make compare BENCH=bsearch` | 依次在 `ibex`、`picorv32`、`vexriscv` 上跑同一份 `firmware.hex` 并排对比 |
+| **多核 PK 某一道 Embench 题** | `make compare BENCH=embench/src/crc32 MAX_CYCLES=50000000` | 单题 `compare` 默认上限 500 万，跑 Embench 需按需放宽 `MAX_CYCLES` |
 | **单核跑某一道题** | `make run CORE=ibex BENCH=smoke` | 仅跑指定一颗核，实时打印串口与详细摘要 |
 | **只跑单核的全量/单套件报表** | `make report CORES=ibex SUITE=embench` | 适合 B 线先单独验收某颗核，或做单核 DSE 扫描 |
-| **开启硬件乘除扩展 `rv32im` 对比** | `make compare BENCH=matmul MARCH=rv32im` | 自动联动开启 Ibex/PicoRV32 硬件乘法器，并隔离构建缓存 |
-| **开启 16 位压缩指令 `rv32ic` 对比** | `make compare BENCH=smoke MARCH=rv32ic` | 自动联动开启双核 `C` 扩展，对比代码体积缩减 |
+| **开启硬件乘除扩展 `rv32im` 对比** | `make compare BENCH=matmul MARCH=rv32im` | 自动联动开启 Ibex/PicoRV32/VexRiscv 硬件乘法器，并隔离构建缓存 |
+| **开启 16 位压缩指令 `rv32ic` 对比** | `make compare BENCH=smoke MARCH=rv32ic` | 自动联动开启三核 `C` 扩展，对比代码体积缩减 |
 | **同时开 `M + C` 扩展跑全量** | `make report MARCH=rv32imc` | 编译和硬件同步切到 `rv32imc` |
 | **切 GCC 编译优化等级（`-O0`/`-O3`/`-Os`）** | `make compare BENCH=smoke OPT=-O0` | 不同优化等级自动隔离到 `build/bench/...` |
 | **单核微架构 DSE 调参（如开分支预测）** | `make report CORES=ibex SUITE=sanity,microbench,coremark CONFIG_TAG=rv32i_bp1 CORE_DEFINES="+define+IBEX_BRANCH_PRED=1"` | 必须同步设置 `CONFIG_TAG` 区分仿真器缓存与报表名 |
@@ -48,15 +48,15 @@
 
 | 参数 | 默认值 | 可选/格式 | 作用说明 |
 | :--- | :---: | :--- | :--- |
-| **`CORE`** | `ibex` | `ibex` / `picorv32` | 单核模式（`build-core` / `run`）指定待测处理器核 |
-| **`CORES`** | `ibex picorv32` | 空格分隔的核名列表 | 多核模式（`compare` / `report`）指定参与评测的核，如 `CORES=ibex` 或 `CORES="ibex picorv32"` |
-| **`BENCH`** | `smoke` | 见第 4 节全部 24 题路径 | 单题模式（`build-bench` / `run` / `compare`）指定测试程序，如 `matmul`、`coremark`、`embench/src/crc32` |
+| **`CORE`** | `ibex` | `ibex` / `picorv32` / `vexriscv` | 单核模式（`build-core` / `run`）指定待测处理器核 |
+| **`CORES`** | `ibex picorv32 vexriscv` | 空格分隔的核名列表 | 多核模式（`compare` / `report`）指定参与评测的核，如 `CORES=ibex` 或 `CORES="ibex picorv32 vexriscv"` |
+| **`BENCH`** | `smoke` | 见第 4 节全部 72 题路径 | 单题模式（`build-bench` / `run` / `compare`）指定测试程序，如 `matmul`、`coremark`、`embench/src/crc32` |
 | **`SUITE`** | `all` | `all` 或 `sanity`、`microbench`、`coremark`、`embench`、`rv32ui`、`rv32um`（支持逗号拼选） | 批量报表模式（`report`）按测试集名称选跑范围，如 `SUITE=rv32ui`、`SUITE=embench`、`SUITE=sanity,microbench,coremark` |
 | **`MARCH`** | `rv32i` | `rv32i` / `rv32im` / `rv32ic` / `rv32imc` | RISC-V `-march` 指令集；Makefile 会自动解析单字母扩展 `m`/`c` 联动向 Verilator 注入 `+define+CORE_ISA_M` / `+define+CORE_ISA_C` |
 | **`MABI`** | `ilp32` | `ilp32` | GCC ABI，32 位纯整数核固定使用 `ilp32` |
 | **`OPT`** | `-O2` | `-O0` / `-O1` / `-O2` / `-O3` / `-Os` | GCC 优化等级；不同优化等级会自动隔离编译目录 |
 | **`FREQ_MHZ`** | `100` | 任意正浮点数（如 `50`、`100`、`200`） | 换算执行时间 `Exec(us) = Cycles / FREQ_MHZ` 所假设的时钟频率（单位 MHz） |
-| **`MAX_CYCLES`** | 单题 `5000000`；`report` 按套件自动 | 正整数 | 仿真超时保护上限（超过即中止并标记 `TIMEOUT`）。`make report` 不传时按套件自动给值（`embench` 为 5 亿、`coremark` 为 2000 万、其余 500 万）；显式传入时按传入值覆盖 |
+| **`MAX_CYCLES`** | 单题 `5000000`；`report` 按套件自动 | 正整数 | 仿真超时保护上限（超过即中止并标记 `TIMEOUT`）。`make report` 不传时按套件自动给值（`embench` 5 亿、`coremark` 2000 万、`rv32ui`/`rv32um` 100 万、其余 500 万）；显式传入时按传入值覆盖 |
 | **`VCD`** | `0` | `0` / `1` | 设为 `1` 时导出波形文件 `results/<CORE>_<BENCH_ID>.vcd`（仅建议用于短周期题，勿对上亿周期的 Embench 开 VCD） |
 | **`CONFIG_TAG`** | `$(MARCH)` | 自定义短标签（如 `rv32i_bp1`） | 仿真器缓存目录名后缀 `build/sim_<CORE>_<CONFIG_TAG>`，同时写入 `results.json` 的 `core_config` 字段；**使用 `CORE_DEFINES` 调参时强烈建议同步指定** |
 | **`CORE_DEFINES`** | 空 | Verilator `+define+...` 宏字符串 | 向处理器核 `wrapper` 透传自定义微架构宏开关，用于 DSE 参数扫描（详见第 5.4 节） |
@@ -96,19 +96,19 @@ make report SUITE=coremark,embench            # 仅跑国际标准性能套件�
 
 ## 5. 常见评测与毕设对比实验配方
 
-### 5.1 跨核横向对比（Ibex vs PicoRV32）
+### 5.1 跨核横向对比（Ibex vs PicoRV32 vs VexRiscv）
 ```bash
-# 单题快速 PK（两核共享同一份 firmware.hex）
+# 单题快速 PK（三核共享同一份 firmware.hex）
 make compare BENCH=bsearch
 make compare BENCH=coremark
 make compare BENCH=embench/src/nettle-sha256 MAX_CYCLES=50000000
 
-# 全套 24 题双核对比总表 + JSON/CSV
+# 全套 72 题三核对比总表 + JSON/CSV
 make report
 ```
 
 ### 5.2 指令集扩展对比（`rv32i` vs `rv32im` vs `rv32ic` vs `rv32imc`）
-切换 `MARCH` 时，Makefile 会自动做两件事：① 切换 GCC 的 `-march=` 和 `libgcc.a`；② 自动注入 `+define+CORE_ISA_M` / `+define+CORE_ISA_C` 开启双核对应硬件模块，并将仿真器缓存隔离在 `build/sim_<CORE>_<MARCH>`：
+切换 `MARCH` 时，Makefile 会自动做两件事：① 切换 GCC 的 `-march=` 和 `libgcc.a`；② 自动注入 `+define+CORE_ISA_M` / `+define+CORE_ISA_C` 开启三核对应硬件模块，并将仿真器缓存隔离在 `build/sim_<CORE>_<MARCH>`：
 
 ```bash
 # 对比硬件乘法器收益（重点看 matmul / fir / coremark / embench 的 edn 与 matmult-int）
@@ -157,6 +157,12 @@ python3 scripts/run_bench.py --suite sanity,microbench,coremark --opt=-Os --out-
 | `PICORV32_COMPRESSED_ISA` | 随 `MARCH` 自动 | `1'b0` / `1'b1` | 16 位 C 扩展指令（配合 `MARCH=rv32ic`/`rv32imc`） |
 | `PICORV32_ENABLE_REGS_DUALPORT` | `1'b1` | `1'b0` / `1'b1` | 双端口 / 单端口寄存器堆面积与周期权衡 |
 
+**VexRiscv 变体切换宏**（定义于 [cores/vexriscv/vexriscv_wrapper.sv](../cores/vexriscv/vexriscv_wrapper.sv)，新变体生成命令见 [cores/vexriscv/VERSION.md](../cores/vexriscv/VERSION.md)）：
+
+| 宏名 | 默认值 | 可选取值 | 硬件含义 |
+| :--- | :---: | :--- | :--- |
+| `VEXRISCV_MOD` | 随 `MARCH` 自动 | `VexRiscv_rv32i` / `VexRiscv_rv32im` / `VexRiscv_rv32ic` / `VexRiscv_rv32imc` 或任意用 `GenRiscvBench.scala` 新生成的模块名 | 选择 `cores/vexriscv/rtl/<模块名>.v`（24 端口完全一致，可直接切换前递、移位器、分支预测、早期分支、快速乘法等设计空间变体） |
+
 **DSE 实战命令示例**（注意：**一定要配不同的 `CONFIG_TAG` 和 `--out-dir`**）：
 ```bash
 # 示例 1：Ibex 开启静态分支预测（看 bsearch / coremark 的 flush 下降）
@@ -177,6 +183,9 @@ make run CORE=ibex BENCH=matmul MARCH=rv32im CONFIG_TAG=rv32im_single CORE_DEFIN
 # 示例 4：PicoRV32 开启桶形移位器打 nettle-sha256（验证 CPI 从 6.06 大幅回落）
 make run CORE=picorv32 BENCH=embench/src/nettle-sha256 MAX_CYCLES=50000000 \
     CONFIG_TAG=rv32i_bs1 CORE_DEFINES="+define+PICORV32_BARREL_SHIFTER=1"
+
+# 示例 5：VexRiscv 切换用 GenRiscvBench.scala 生成的自定义变体（如开动态分支预测）
+make run CORE=vexriscv BENCH=bsearch CONFIG_TAG=rv32i_dyn CORE_DEFINES="+define+VEXRISCV_MOD=VexRiscv_rv32i_dyn"
 ```
 
 ### 5.5 波形导出与调试（VCD + GTKWave）
@@ -197,7 +206,8 @@ gtkwave results/ibex_smoke.vcd
 
 | CLI 参数 | 默认值 | 说明 |
 | :--- | :---: | :--- |
-| `--cores` | `ibex,picorv32` | 逗号或空格分隔的待测核列表（自动读取 `cores/<core>/core.yaml` 检查 ISA 兼容性） |
+| `--cores` | `ibex,picorv32,vexriscv` | 逗号或空格分隔的待测核列表（自动读取 `cores/<core>/core.yaml` 检查 ISA 兼容性） |
+| `--baseline-core` | 自动（优先 `picorv32`） | 表 2 同台对比的提速比基准核；未指定时优先选 `picorv32`，否则取第一个有 `PASS` 的核 |
 | `--suite` | `all` | 按测试集名选跑：`all` 或逗号分隔的 `sanity`、`microbench`、`coremark`、`embench`、`rv32ui`、`rv32um` |
 | `--benches` | 空 | 显式指定任意逗号分隔的测试名列表（**传入时优先级高于 `--suite`**），如 `--benches smoke,matmul,embench/src/crc32` |
 | `--isa` | `rv32i` | RISC-V `-march` 指令集；若某核 `core.yaml` 不支持该 ISA，会自动标记 `SKIP_INCOMPATIBLE` |
@@ -205,7 +215,7 @@ gtkwave results/ibex_smoke.vcd
 | `--config-tag` | 同 `--isa` | 仿真器缓存与 `core_config` 标签 |
 | `--core-defines` | 空 | 透传给 Verilator 的 `+define+...` 微架构参数宏 |
 | `--freq-mhz` | `100.0` | 执行时间换算主频（MHz） |
-| `--max-cycles` | `0` | 周期超时上限；`0` 表示按套件自动取值（`embench` 5 亿、`coremark` 2000 万、其余 500 万）；`>0` 则强制覆盖全部题 |
+| `--max-cycles` | `0` | 周期超时上限；`0` 表示按套件自动取值（`embench` 5 亿、`coremark` 2000 万、`rv32ui`/`rv32um` 100 万、其余 500 万）；`>0` 则强制覆盖全部题 |
 | `--vcd` | 关闭 | 开关参数，加上后为本次每组运行导出 VCD 波形 |
 | `--out-dir` | `results` | 输出目录（存放 `results.json`、`summary.csv` 与各组 `.log`） |
 
@@ -213,7 +223,7 @@ gtkwave results/ibex_smoke.vcd
 ```bash
 # 只把两道乘法重点题单独出表并存到独立目录
 python3 scripts/run_bench.py \
-    --cores ibex,picorv32 \
+    --cores ibex,picorv32,vexriscv \
     --benches matmul,embench/src/edn,embench/src/matmult-int \
     --isa rv32im \
     --out-dir results/mul_focus_rv32im
@@ -227,9 +237,9 @@ python3 scripts/run_bench.py \
 1. **表 1 `RISCV-BENCH REPORT`（全流程原始成绩单）**
    - 统计**从上电复位第 1 拍到程序写 `0x1000_0000` 退出**的完整指标（含初始化、主算法、校验与串口输出）。
    - 列含义：`Cycles`（总周期）、`Instret`（退休指令数）、`CPI`（每条指令平均周期数）、`CodeB`（`.text` 代码字节数）、`Exec(us)`（等效执行微秒）、`Stall`（流水线/总线停顿拍数）、`Flush`（分支跳转冲刷事件数）、`BusW`（AXI 外部等待拍数，本底座固定 1 拍响应故为 `0`）。
-2. **表 2 `Ibex vs PicoRV32 Head-to-Head`（双核同台 PK 榜）**
-   - 当同时包含 `ibex` 和 `picorv32` 时自动输出。
-   - `Instret(Eq?)` 显示 `(OK)` 表示两核退休指令数逐条一致，保证对比绝对公平；末尾给出总几何平均提速比以及各套件分项几何平均提速比。
+2. **表 2 `... Head-to-Head (base=...)`（通用多核同台 PK 榜）**
+   - 当至少有 2 颗核跑出 `PASS` 时自动输出（支持 2 核、3 核及任意 N 核）。
+   - `Instret(Eq?)` 显示 `(OK)` 表示全部 `PASS` 核的退休指令数逐条一致，保证对比绝对公平；列明各核 `Cyc`、`CPI` 及相对基准核的提速比，末尾给出每颗非基准核的总几何平均提速比与各套件分项几何平均提速比。
 3. **表 3 `ROI Window Summary (0x1000_0008 Triggered)`（纯核心算法掐表榜）**
    - 仅列出触发过硬件秒表寄存器 `0x1000_0008`（`sim_timer_start()` / `sim_timer_stop()`）的测试项（目前为 `coremark` 和全部 16 项 `embench`）。
    - 精确剔除了开机启动、输入准备和结果校验等外围开销，只保留核心 `benchmark()` 段的纯净周期、指令数、CPI、停顿与冲刷。
@@ -241,7 +251,7 @@ python3 scripts/run_bench.py \
 | `PASS` | 编译通过、无硬件异常、算法自检返回 `exit_code=0` | 正常通过 |
 | `FAIL_WRONG_RESULT` | 仿真正常退出但程序返回非零退出码 | 算法结果校验失败、或触发 `abort()`/`assert()` |
 | `FAIL_COMPILE` | 核仿真器编译或裸机基准编译失败 | 检查头文件/库函数缺失、语法错误或 SRAM 溢出 |
-| `FAIL_SIM_ERROR` | 硬件触发 `trap` 或总线越界 `bus_err` | 非法指令（核未开对应 ISA）、非对齐访存（PicoRV32）、访问未映射地址 |
+| `FAIL_SIM_ERROR` | 硬件触发 `trap` 或总线越界 `bus_err` | 非法指令（核未开对应 ISA）、非对齐访存（PicoRV32 / VexRiscv）、访问未映射地址 |
 | `TIMEOUT` | 超过 `MAX_CYCLES` 仍未写 `0x1000_0000` | 死循环，或大题周期超过默认上限（适当调大 `MAX_CYCLES`） |
 | `SKIP_INCOMPATIBLE` | 待测核 `core.yaml` 声明不支持当前 `--isa` | 按预期跳过，不视为报错 |
 

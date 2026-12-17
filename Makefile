@@ -8,7 +8,7 @@
 # ==============================================================================
 
 CORE       ?= ibex
-CORES      ?= ibex picorv32
+CORES      ?= ibex picorv32 vexriscv
 BENCH      ?= smoke
 SUITE      ?= all
 MARCH      ?= rv32i

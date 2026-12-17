@@ -12,17 +12,17 @@
 
 - **`SUITE=rv32ui`（40 项，适用 `rv32i` 及以上）**：
   `add`, `addi`, `and`, `andi`, `auipc`, `beq`, `bge`, `bgeu`, `blt`, `bltu`, `bne`, `jal`, `jalr`, `lb`, `lbu`, `ld_st`, `lh`, `lhu`, `lui`, `lw`, `or`, `ori`, `sb`, `sh`, `simple`, `sll`, `slli`, `slt`, `slti`, `sltiu`, `sltu`, `sra`, `srai`, `srl`, `srli`, `st_ld`, `sub`, `sw`, `xor`, `xori`
-  - 双核实测（`rv32i`）：Ibex **40/40 PASS**，PicoRV32 **40/40 PASS**，`instret` **40/40 严格一致**（Ibex 几何平均提速 **3.70×**）。
+  - 三核实测（`rv32i`）：Ibex **40/40 PASS**，PicoRV32 **40/40 PASS**，VexRiscv **40/40 PASS**，`instret` **40/40 严格一致**（相对 PicoRV32 几何平均提速：Ibex **3.70×**，VexRiscv **3.53×**）。
 - **`SUITE=rv32um`（8 项，需 `M` 扩展，无 `M` 时自动标为 `SKIP_INCOMPATIBLE`）**：
   `div`, `divu`, `mul`, `mulh`, `mulhsu`, `mulhu`, `rem`, `remu`
-  - 双核实测（`rv32im`）：Ibex **8/8 PASS**，PicoRV32 **8/8 PASS**，`instret` **8/8 严格一致**（Ibex 几何平均提速 **3.95×**）。
+  - 三核实测（`rv32im`）：Ibex **8/8 PASS**，PicoRV32 **8/8 PASS**，VexRiscv **8/8 PASS**，`instret` **8/8 严格一致**（相对 PicoRV32 几何平均提速：Ibex **3.95×**，VexRiscv **3.81×**；其中 `mulh*` 上 VexRiscv 达 **10.21×**）。
 
 ## 保留源码但未纳入默认 `SUITES["rv32ui"]` 的 3 项特殊测试
 
 以下 3 项仍完整保留在 `isa/rv32ui/` 与 `rv32ui/<name>/bench.mk` 中，可随时单独复现，不纳入默认 `SUITE=rv32ui` 的原因与实测结果如下：
 
-| 测试项 | 复现命令 | Ibex 实测 | PicoRV32 实测 | 原因说明 |
-| :--- | :--- | :---: | :---: | :--- |
-| `fence` | `make compare BENCH=riscv-tests/rv32ui/fence` | `PASS`（`instret=62`） | `FAIL_EXIT`（`exit=5`, `instret=42`） | 上游 `fence.S` 第 5 小题测试带非零 `rd` 字段的 `fence iorw, iorw`（`.word 0x0ff0070f`），PicoRV32 默认实现未通过 |
-| `ma_data` | `make compare BENCH=riscv-tests/rv32ui/ma_data` | `PASS`（`instret=342`） | `UNEXPECTED_TRAP`（`instret=6`） | 考察非对齐 `lh`/`lw` 访存；Ibex 硬件支持拆分，PicoRV32 开启 `CATCH_MISALIGN=1` 按预期触发 trap |
-| `fence_i` | `make build-bench BENCH=riscv-tests/rv32ui/fence_i MARCH=rv32i_zifencei` | `UNEXPECTED_TRAP`（`instret=50`） | `UNEXPECTED_TRAP`（`instret=22`） | `fence.i` 属于 `Zifencei` 扩展而非纯 `RV32I`（纯 `rv32i` 下 GCC 拒绝汇编），且当前两核默认配置均触发 trap |
+| 测试项 | 复现命令 | Ibex 实测 | PicoRV32 实测 | VexRiscv 实测 | 原因说明 |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| `fence` | `make compare BENCH=riscv-tests/rv32ui/fence` | `PASS`（`instret=62`） | `FAIL_EXIT`（`exit=5`, `instret=42`） | `PASS`（`instret=62`） | 上游 `fence.S` 第 5 小题测试带非零 `rd` 字段的 `fence iorw, iorw`（`.word 0x0ff0070f`），PicoRV32 默认实现未通过 |
+| `ma_data` | `make compare BENCH=riscv-tests/rv32ui/ma_data` | `PASS`（`instret=342`） | `UNEXPECTED_TRAP`（`instret=6`） | `UNEXPECTED_TRAP`（`instret=5`） | 考察非对齐 `lh`/`lw` 访存；仅 Ibex 硬件支持拆分，PicoRV32 与 VexRiscv 默认均按预期触发 trap |
+| `fence_i` | `make build-bench BENCH=riscv-tests/rv32ui/fence_i MARCH=rv32i_zifencei` | `UNEXPECTED_TRAP`（`instret=50`） | `UNEXPECTED_TRAP`（`instret=22`） | `UNEXPECTED_TRAP`（`instret=25`） | `fence.i` 属于 `Zifencei` 扩展而非纯 `RV32I`（纯 `rv32i` 下 GCC 拒绝汇编），且当前三核默认配置均触发 trap |

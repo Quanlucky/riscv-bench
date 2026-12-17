@@ -1,0 +1,63 @@
+# SpinalHDL VexRiscv 处理器核描述清单（对齐 B 线元数据规范 & 毕设实验记录）
+name: vexriscv
+display_name: "SpinalHDL VexRiscv (5-stage Harvard In-Order)"
+role: pipelined_5stage
+
+upstream:
+  repo: "https://github.com/SpinalHDL/VexRiscv"
+  commit: "baf7dc82f855eddaf5b0a20a6802c526f127e38a"
+  commit_date: "2026-09-24"
+  license: "MIT"
+  generator: "cores/vexriscv/gen/GenRiscvBench.scala (SpinalHDL 1.13.0, Scala 2.12.18)"
+
+isa:
+  default: rv32i
+  supported:
+    - rv32i
+    - rv32im
+    - rv32ic
+    - rv32imc
+
+simulation:
+  backend: verilator
+  verilator_version: "5.020"
+  top_module: core_axi_top
+  filelist: cores/vexriscv/filelist.f
+  adapter: cores/vexriscv/vexriscv_wrapper.sv
+  bus_protocol: dual_axi4_lite
+  native_bus: ibus_dbus_simple
+  reset_vector: "0x00000000"
+
+default_config:
+  config_name: "vexriscv_rv32i_base"
+  module: "VexRiscv_rv32i"
+  pipeline_stages: 5
+  withM: false
+  withC: false
+  bypass: true
+  shifter: "FullBarrelShifterPlugin"
+  prediction: "NONE"
+  earlyBranch: false
+  ICache: 0
+  DCache: 0
+
+dse_parameters:
+  - name: withM
+    options: [false, true]
+  - name: mul_fast
+    options: [false, true]
+  - name: withC
+    options: [false, true]
+  - name: bypass
+    options: [false, true]
+  - name: shifter
+    options: ["light", "full"]
+  - name: prediction
+    options: ["none", "static", "dynamic", "dynamic_target"]
+  - name: early_branch
+    options: [false, true]
+
+perf_counters:
+  instret: "stages.last.arbitration.isFiring (PerfCounterPlugin)"
+  stall: "any stage (isValid && isStuck)"
+  flush: "any stage flushNext"
